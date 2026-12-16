@@ -1,5 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { Maximize2, ZoomIn, ZoomOut } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Maximize2, Video, ZoomIn, ZoomOut } from 'lucide-react';
 import {
   Device,
   NetworkLink,
@@ -9,8 +9,27 @@ import {
   SpfTreeEdge,
 } from '../engine/types';
 import { DeviceIcon } from './DeviceIcon';
+import { IsometricDevice } from '../visualization/IsometricDevice';
+import { PacketOverlay } from '../visualization/PacketOverlay';
+import { SequenceDiagram } from '../visualization/SequenceDiagram';
+import {
+  buildCumulativePath,
+  computeOffsetLane,
+  getBreadcrumbPoints,
+  interpolatePathByProgress,
+  Point2D,
+} from '../visualization/laneGeometry';
+import {
+  applyPacketFollowDeadZone,
+  BASE_VIEWBOX,
+  CameraRect,
+  computeFocusViewBox,
+  easeBackOut,
+  lerpViewBox,
+} from '../visualization/cameraController';
 
 export type AppMode = 'learning' | 'designer' | 'simulation';
+export type VisualizationMode = 'isometric' | '2d' | 'sequence';
 
 interface TopologyCanvasProps {
   topology: NetworkTopology;
@@ -21,11 +40,14 @@ interface TopologyCanvasProps {
   connectSourceId: string | null;
   isConnectMode: boolean;
   activeFailedLinkIds: Set<string>;
+  events?: SimulationEvent[];
+  activeEventIndex?: number;
   activeEvent: SimulationEvent | null;
   protocolPacketProgress: number;
   activePacket: PacketTransmissionResult | null;
   packetProgress: number;
   spfTreeEdges: SpfTreeEdge[];
+  onSelectEvent?: (index: number) => void;
   onSelectDevice: (deviceId: string) => void;
   onSelectLink: (linkId: string) => void;
   onMoveDevice: (deviceId: string, x: number, y: number) => void;
@@ -43,11 +65,14 @@ export function TopologyCanvas({
   connectSourceId,
   isConnectMode,
   activeFailedLinkIds,
+  events = [],
+  activeEventIndex = 0,
   activeEvent,
   protocolPacketProgress,
   activePacket,
   packetProgress,
   spfTreeEdges,
+  onSelectEvent,
   onSelectDevice,
   onSelectLink,
   onMoveDevice,
@@ -65,8 +90,90 @@ export function TopologyCanvas({
     origPanY: number;
   } | null>(null);
   const [view, setView] = useState({ zoom: 1, panX: 0, panY: 0 });
+  const [vizMode, setVizMode] = useState<VisualizationMode>('isometric');
+  const [autoCamera, setAutoCamera] = useState(true);
+  const [cameraRect, setCameraRect] = useState<CameraRect>(BASE_VIEWBOX);
+  const cameraRectRef = useRef<CameraRect>(BASE_VIEWBOX);
+  const [entranceOffset, setEntranceOffset] = useState<number>(0);
   const didPanRef = useRef(false);
   const suppressNextSvgClickRef = useRef(false);
+
+  const prefersReducedMotion = useMemo(
+    () =>
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches,
+    []
+  );
+
+  // Reference-style 650ms back-out entrance drop-in on initial mount
+  useEffect(() => {
+    if (prefersReducedMotion || vizMode !== 'isometric') {
+      setEntranceOffset(0);
+      return;
+    }
+    let raf = 0;
+    const start = performance.now();
+    const dur = 650;
+    const step = (now: number) => {
+      const t = Math.min(1, (now - start) / dur);
+      setEntranceOffset(-46 * (1 - easeBackOut(t)));
+      if (t < 1) {
+        raf = requestAnimationFrame(step);
+      } else {
+        setEntranceOffset(0);
+      }
+    };
+    raf = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(raf);
+  }, [prefersReducedMotion]);
+
+  // Unified SVG viewBox camera interpolation (1100ms cubic in-out)
+  useEffect(() => {
+    if (!autoCamera || mode === 'designer' || vizMode !== 'isometric') {
+      return;
+    }
+    let targetRect: CameraRect = BASE_VIEWBOX;
+    if (activePacket && packetProgress > 0 && packetProgress <= 1) {
+      const routeDevices = activePacket.pathDeviceIds
+        .map((id) => topology.devices.find((d) => d.id === id))
+        .filter((d): d is Device => Boolean(d));
+      if (routeDevices.length > 0) {
+        targetRect = computeFocusViewBox(routeDevices, 52, 0.08);
+      }
+    } else if (activeEvent) {
+      const ids = [activeEvent.sourceDeviceId, activeEvent.targetDeviceId].filter(
+        (id): id is string => Boolean(id)
+      );
+      const focusDevs = ids
+        .map((id) => topology.devices.find((d) => d.id === id))
+        .filter((d): d is Device => Boolean(d));
+      if (focusDevs.length > 0) {
+        targetRect = computeFocusViewBox(focusDevs, 56, 0.08);
+      }
+    }
+
+    if (prefersReducedMotion) {
+      cameraRectRef.current = targetRect;
+      setCameraRect(targetRect);
+      return;
+    }
+
+    const fromRect = cameraRectRef.current;
+    const start = performance.now();
+    const dur = 1100;
+    let raf = 0;
+    const tick = (now: number) => {
+      const t = Math.min(1, (now - start) / dur);
+      const next = lerpViewBox(fromRect, targetRect, t);
+      cameraRectRef.current = next;
+      setCameraRect(next);
+      if (t < 1) {
+        raf = requestAnimationFrame(tick);
+      }
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [autoCamera, mode, vizMode, activeEvent?.id, activePacket?.delivered, prefersReducedMotion]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -161,27 +268,39 @@ export function TopologyCanvas({
     });
   };
 
-  // Synchronized animated dot: data packet or OSPF control packet
-  let animDot: { x: number; y: number; label: string; color: string } | null = null;
+  // Synchronized distance-based packet interpolation + breadcrumbs
+  let animDot: {
+    x: number;
+    y: number;
+    label: string;
+    color: string;
+    fields: string[];
+    breadcrumbs: Point2D[];
+    isDropped: boolean;
+  } | null = null;
   if (activePacket && packetProgress > 0 && packetProgress <= 1) {
-    if (activePacket.pathDeviceIds.length >= 2) {
-      const totalSegs = activePacket.pathDeviceIds.length - 1;
-      const scaled = Math.min(0.999, packetProgress) * totalSegs;
-      const segIdx = Math.min(totalSegs - 1, Math.floor(scaled));
-      const t = scaled - segIdx;
-      const dA = deviceMap.get(activePacket.pathDeviceIds[segIdx]);
-      const dB = deviceMap.get(activePacket.pathDeviceIds[segIdx + 1]);
-      if (dA && dB) {
+    const routePts = activePacket.pathDeviceIds
+      .map((id) => deviceMap.get(id))
+      .filter((d): d is Device => Boolean(d))
+      .map((d) => ({ x: d.x, y: d.y }));
+    if (routePts.length >= 2) {
+      const cumPath = buildCumulativePath(routePts);
+      const pos = interpolatePathByProgress(cumPath, Math.min(0.999, packetProgress));
+      if (pos) {
         const isAtEndAndDropped = !activePacket.delivered && packetProgress >= 0.95;
+        const breadcrumbs = getBreadcrumbPoints(cumPath, pos.distance, [10, 20, 30]);
         animDot = {
-          x: dA.x + (dB.x - dA.x) * t,
-          y: dA.y + (dB.y - dA.y) * t,
+          x: pos.x,
+          y: pos.y,
           label: isAtEndAndDropped ? 'DROP' : 'ICMP',
           color: isAtEndAndDropped
             ? 'var(--red)'
             : activePacket.delivered
               ? 'var(--green)'
               : 'var(--amber)',
+          fields: [activePacket.delivered ? 'Delivered' : 'Dropped'],
+          breadcrumbs,
+          isDropped: isAtEndAndDropped,
         };
       }
     } else if (!activePacket.delivered && activePacket.pathDeviceIds.length === 1) {
@@ -192,6 +311,9 @@ export function TopologyCanvas({
           y: dDrop.y - 24,
           label: 'DROP',
           color: 'var(--red)',
+          fields: ['No route'],
+          breadcrumbs: [],
+          isDropped: true,
         };
       }
     }
@@ -200,14 +322,32 @@ export function TopologyCanvas({
     const dB = deviceMap.get(activeEvent.targetDeviceId);
     if (dA && dB) {
       const t = protocolPacketProgress > 0 ? protocolPacketProgress : 0.5;
-      animDot = {
-        x: dA.x + (dB.x - dA.x) * t,
-        y: dA.y + (dB.y - dA.y) * t,
-        label: activeEvent.packetType || activeEvent.phase,
-        color: activeEvent.phase === 'Failure' ? 'var(--red)' : 'var(--amber)',
-      };
+      const lane = computeOffsetLane(dA.x, dA.y, dB.x, dB.y, 5.5);
+      const cumPath = buildCumulativePath([
+        { x: lane.x1, y: lane.y1 },
+        { x: lane.x2, y: lane.y2 },
+      ]);
+      const pos = interpolatePathByProgress(cumPath, t);
+      if (pos) {
+        animDot = {
+          x: pos.x,
+          y: pos.y,
+          label: activeEvent.packetType || activeEvent.phase,
+          color: activeEvent.phase === 'Failure' ? 'var(--red)' : 'var(--amber)',
+          fields: dA.routerId ? [`RID ${dA.routerId}`] : [],
+          breadcrumbs: getBreadcrumbPoints(cumPath, pos.distance, [10, 20, 30]),
+          isDropped: activeEvent.phase === 'Failure',
+        };
+      }
     }
   }
+
+  const effectiveViewBox =
+    autoCamera && mode !== 'designer' && vizMode === 'isometric' && animDot
+      ? applyPacketFollowDeadZone(cameraRect, animDot.x, animDot.y, 0.16)
+      : vizMode === 'isometric' && autoCamera && mode !== 'designer'
+        ? cameraRect
+        : BASE_VIEWBOX;
 
   const deptZones = topology.departments
     .map((dept) => {
@@ -249,8 +389,21 @@ export function TopologyCanvas({
 
   return (
     <div style={{ position: 'relative', width: '100%', height: '100%', overflow: 'hidden' }}>
-      <div className="canvas-toolbar">
+      <div className="canvas-toolbar" style={{ zIndex: 10 }}>
         <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+          <div className="view-switch" role="tablist" aria-label="Visualization mode">
+            {(['isometric', '2d', 'sequence'] as VisualizationMode[]).map((m) => (
+              <button
+                key={m}
+                role="tab"
+                aria-selected={vizMode === m}
+                className={vizMode === m ? 'is-active' : undefined}
+                onClick={() => setVizMode(m)}
+              >
+                {m === 'isometric' ? 'ISOMETRIC' : m === '2d' ? '2D' : 'SEQUENCE'}
+              </button>
+            ))}
+          </div>
           <span className="pill">
             {mode === 'designer'
               ? isConnectMode
@@ -270,14 +423,27 @@ export function TopologyCanvas({
               {activeFailedLinkIds.size} Link{activeFailedLinkIds.size > 1 ? 's' : ''} Down
             </span>
           )}
+          {vizMode === 'isometric' && mode !== 'designer' && (
+            <button
+              className={`icon-btn ${autoCamera ? 'primary' : ''}`}
+              style={{ background: autoCamera ? 'var(--active)' : 'var(--panel)', fontSize: 10 }}
+              title="Toggle Auto Camera"
+              aria-label="Toggle Auto Camera"
+              onClick={() => setAutoCamera((v) => !v)}
+            >
+              <Video size={12} />
+              Auto Cam
+            </button>
+          )}
           <button
             className="icon-btn"
             style={{ background: 'var(--panel)' }}
             title="Zoom out"
             aria-label="Zoom out"
-            onClick={() =>
-              setView((v) => ({ ...v, zoom: Math.max(0.5, Number((v.zoom - 0.15).toFixed(2))) }))
-            }
+            onClick={() => {
+              setAutoCamera(false);
+              setView((v) => ({ ...v, zoom: Math.max(0.5, Number((v.zoom - 0.15).toFixed(2))) }));
+            }}
           >
             <ZoomOut size={13} />
           </button>
@@ -286,7 +452,10 @@ export function TopologyCanvas({
             style={{ background: 'var(--panel)', fontSize: 10 }}
             title="Fit to screen"
             aria-label="Fit to screen"
-            onClick={handleFitToScreen}
+            onClick={() => {
+              setAutoCamera(false);
+              handleFitToScreen();
+            }}
           >
             <Maximize2 size={12} />
             Fit
@@ -296,22 +465,34 @@ export function TopologyCanvas({
             style={{ background: 'var(--panel)' }}
             title="Zoom in"
             aria-label="Zoom in"
-            onClick={() =>
-              setView((v) => ({ ...v, zoom: Math.min(2.0, Number((v.zoom + 0.15).toFixed(2))) }))
-            }
+            onClick={() => {
+              setAutoCamera(false);
+              setView((v) => ({ ...v, zoom: Math.min(2.0, Number((v.zoom + 0.15).toFixed(2))) }));
+            }}
           >
             <ZoomIn size={13} />
           </button>
         </div>
       </div>
 
+      {vizMode === 'sequence' && (
+        <SequenceDiagram
+          devices={topology.devices}
+          events={events}
+          activeEventIndex={activeEventIndex}
+          activePacket={activePacket}
+          onSelectEvent={onSelectEvent}
+        />
+      )}
+
       <svg
         ref={svgRef}
-        viewBox="0 0 1000 600"
+        viewBox={`${effectiveViewBox.x.toFixed(2)} ${effectiveViewBox.y.toFixed(2)} ${effectiveViewBox.w.toFixed(2)} ${effectiveViewBox.h.toFixed(2)}`}
         preserveAspectRatio="xMidYMid meet"
         style={{ width: '100%', height: '100%', display: 'block', userSelect: 'none', touchAction: 'none' }}
         onPointerDown={(e) => {
           if (e.target === svgRef.current || (e.target as Element).getAttribute('data-bg') === '1') {
+            setAutoCamera(false);
             didPanRef.current = false;
             setPanState({
               startX: e.clientX,
@@ -343,9 +524,64 @@ export function TopologyCanvas({
           <pattern id="blueprintGrid" width="40" height="40" patternUnits="userSpaceOnUse">
             <path d="M 40 0 L 0 0 0 40" fill="none" stroke="var(--grid-stroke)" strokeWidth="1" />
           </pattern>
+          <pattern id="iso-grid" width="62.354" height="36" patternUnits="userSpaceOnUse" x="9" y="4">
+            <path d="M0,0 L62.354,36 M62.354,0 L0,36" stroke="var(--iso-grid-stroke)" strokeWidth="1" />
+          </pattern>
+          <radialGradient id="iso-grid-vignette" gradientUnits="userSpaceOnUse" cx="500" cy="300" r="620">
+            <stop offset="0" stopColor="var(--bg)" stopOpacity="0" />
+            <stop offset="0.65" stopColor="var(--bg)" stopOpacity="0.35" />
+            <stop offset="1" stopColor="var(--bg)" stopOpacity="0.95" />
+          </radialGradient>
+          <linearGradient id="iso-shadow-fade" x1="0" y1="0.25" x2="1" y2="0.75">
+            <stop offset="0" stopColor="var(--iso-shadow)" stopOpacity="0.3" />
+            <stop offset="1" stopColor="var(--iso-shadow)" stopOpacity="0" />
+          </linearGradient>
+          <linearGradient id="iso-face-top" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0" stopColor="var(--iso-top-a)" />
+            <stop offset="1" stopColor="var(--iso-top-b)" />
+          </linearGradient>
+          <linearGradient id="iso-face-left" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0" stopColor="var(--iso-left-a)" />
+            <stop offset="1" stopColor="var(--iso-left-b)" />
+          </linearGradient>
+          <linearGradient id="iso-face-right" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0" stopColor="var(--iso-right-a)" />
+            <stop offset="1" stopColor="var(--iso-right-b)" />
+          </linearGradient>
+          {['green', 'amber', 'blue'].map((c) => (
+            <marker
+              key={c}
+              id={`lane-head-${c}`}
+              viewBox="0 0 10 10"
+              refX="7"
+              refY="5"
+              markerWidth="5.5"
+              markerHeight="5.5"
+              orient="auto-start-reverse"
+            >
+              <path d="M0,1 L10,5 L0,9 Z" fill={`var(--${c})`} />
+            </marker>
+          ))}
         </defs>
 
-        <rect width="1000" height="600" fill="url(#blueprintGrid)" data-bg="1" />
+        <rect
+          x="-500"
+          y="-500"
+          width="2000"
+          height="1600"
+          fill={vizMode === 'isometric' ? 'url(#iso-grid)' : 'url(#blueprintGrid)'}
+          data-bg="1"
+        />
+        {vizMode === 'isometric' && (
+          <rect
+            x="-500"
+            y="-500"
+            width="2000"
+            height="1600"
+            fill="url(#iso-grid-vignette)"
+            style={{ pointerEvents: 'none' }}
+          />
+        )}
 
         <g
           ref={worldRef}
@@ -499,9 +735,9 @@ export function TopologyCanvas({
             const primaryIp = device.interfaces.find((i) => i.ip)?.ip || device.routerId || '';
 
             return (
-              <g
+                <g
                 key={device.id}
-                transform={`translate(${device.x}, ${device.y})`}
+                transform={`translate(${device.x}, ${device.y + (vizMode === 'isometric' ? entranceOffset : 0)})`}
                 style={{ cursor: mode === 'designer' && !isConnectMode ? 'grab' : 'pointer' }}
                 onPointerDown={(e) => {
                   if (mode === 'designer' && !isConnectMode) {
@@ -514,32 +750,42 @@ export function TopologyCanvas({
                 }}
                 onClick={(e) => handleDeviceClick(e, device)}
               >
-                {(isSelected || isConnectSrc || isEventNode) && (
-                  <circle
-                    cx={0}
-                    cy={0}
-                    r={27}
-                    fill="none"
-                    stroke={isConnectSrc ? 'var(--green)' : isEventNode ? 'var(--amber)' : 'var(--blue)'}
-                    strokeWidth={1.8}
-                    strokeDasharray={isConnectSrc ? '4 3' : undefined}
-                    className={isEventNode ? 'pulse-ring' : undefined}
+                {vizMode === 'isometric' ? (
+                  <IsometricDevice
+                    type={device.type}
+                    isSelected={isSelected || isConnectSrc}
+                    isActive={Boolean(isEventNode)}
                   />
+                ) : (
+                  <>
+                    {(isSelected || isConnectSrc || isEventNode) && (
+                      <circle
+                        cx={0}
+                        cy={0}
+                        r={27}
+                        fill="none"
+                        stroke={isConnectSrc ? 'var(--green)' : isEventNode ? 'var(--amber)' : 'var(--blue)'}
+                        strokeWidth={1.8}
+                        strokeDasharray={isConnectSrc ? '4 3' : undefined}
+                        className={isEventNode ? 'pulse-ring' : undefined}
+                      />
+                    )}
+
+                    <circle
+                      cx={0}
+                      cy={0}
+                      r={21}
+                      fill="var(--panel)"
+                      stroke={isSelected ? 'var(--blue)' : dept?.color || 'var(--line-mid)'}
+                      strokeOpacity={isSelected ? 1 : 0.45}
+                      strokeWidth={isSelected ? 1.8 : 1}
+                    />
+
+                    <g transform="translate(-18, -18)">
+                      <DeviceIcon type={device.type} size={36} />
+                    </g>
+                  </>
                 )}
-
-                <circle
-                  cx={0}
-                  cy={0}
-                  r={21}
-                  fill="var(--panel)"
-                  stroke={isSelected ? 'var(--blue)' : dept?.color || 'var(--line-mid)'}
-                  strokeOpacity={isSelected ? 1 : 0.45}
-                  strokeWidth={isSelected ? 1.8 : 1}
-                />
-
-                <g transform="translate(-18, -18)">
-                  <DeviceIcon type={device.type} size={36} />
-                </g>
 
                 <text
                   x={0}
@@ -563,23 +809,15 @@ export function TopologyCanvas({
           })}
 
           {animDot && (
-            <g transform={`translate(${animDot.x}, ${animDot.y})`} style={{ pointerEvents: 'none' }}>
-              <circle cx={0} cy={0} r={10} fill={animDot.color} fillOpacity={0.28} />
-              <circle cx={0} cy={0} r={5.5} fill={animDot.color} stroke="var(--bg)" strokeWidth={1.5} />
-              <rect
-                x={8}
-                y={-14}
-                width={46}
-                height={16}
-                rx={2}
-                fill="var(--panel)"
-                stroke={animDot.color}
-                strokeWidth={1}
-              />
-              <text x={31} y={-3} textAnchor="middle" fontSize="9" fontWeight="700" fill={animDot.color}>
-                {animDot.label}
-              </text>
-            </g>
+            <PacketOverlay
+              x={animDot.x}
+              y={animDot.y}
+              color={animDot.color}
+              label={animDot.label}
+              fields={animDot.fields}
+              breadcrumbs={animDot.breadcrumbs}
+              isDropped={animDot.isDropped}
+            />
           )}
         </g>
       </svg>

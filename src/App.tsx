@@ -804,11 +804,14 @@ export default function App() {
             connectSourceId={connectSourceId}
             isConnectMode={isConnectMode}
             activeFailedLinkIds={activeFailedLinkIds}
+            events={timelineEvents}
+            activeEventIndex={activeEventIndex}
             activeEvent={activeEvent}
             protocolPacketProgress={protocolPacketProgress}
             activePacket={pendingPacket?.result || lastPacketResult}
             packetProgress={packetProgress}
             spfTreeEdges={spfTreeEdges}
+            onSelectEvent={(idx) => setActiveEventIndex(idx)}
             onSelectDevice={(id) => {
               if (mode === 'designer' && isConnectMode && !connectSourceId) {
                 setConnectSourceId(id);
