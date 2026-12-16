@@ -89,4 +89,20 @@ describe('Persistence & Topology Operations', () => {
     const afterDelete = deleteDeviceFromTopology(custom, pc1.createdDeviceId);
     expect(afterDelete.links).toHaveLength(0);
   });
+
+  it('assigns non-colliding default IPs when adding multiple endpoints of different types', () => {
+    let custom: NetworkTopology = {
+      id: 'custom-ips',
+      name: 'Custom IPs',
+      departments: [{ id: 'core', name: 'Core', subnet: '10.10.1.0/24', color: '#2563eb' }],
+      devices: [],
+      links: [],
+    };
+    const pc = addDeviceToTopology(custom, 'pc', 150, 200);
+    custom = pc.topology;
+    const srv = addDeviceToTopology(custom, 'server', 350, 200);
+    custom = srv.topology;
+    const ips = custom.devices.map((d) => d.interfaces[0]?.ip);
+    expect(new Set(ips).size).toBe(2);
+  });
 });

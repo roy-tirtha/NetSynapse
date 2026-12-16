@@ -619,3 +619,53 @@ select:focus {
   transform-box: fill-box;
   transform-origin: center;
 }
+
+.chapter-list {
+  display: flex;
+  flex-direction: column;
+}
+
+@media (max-height: 840px) {
+  .chapter-list {
+    max-height: calc(100vh - 390px);
+    overflow-y: auto;
+    padding-right: 2px;
+  }
+
+  .chapter-item {
+    padding: 5px 7px;
+    margin-bottom: 3px;
+  }
+}
+
+@media (max-width: 1180px) {
+  .topbar {
+    padding: 0 10px;
+    gap: 8px;
+  }
+
+  .brand-title span {
+    white-space: nowrap;
+    font-size: 9px;
+  }
+
+  .mode-tab {
+    padding: 4px 9px;
+    font-size: 11px;
+  }
+
+  .tab-btn {
+    padding: 6px 7px;
+    font-size: 10px;
+  }
+
+  .panel-left button.primary {
+    font-size: 11px;
+    padding: 5px 8px;
+  }
+
+  .workspace {
+    grid-template-columns: var(--left-w, 250px) minmax(0, 1fr) var(--right-w, 282px);
+    grid-template-rows: minmax(0, 1fr) var(--bottom-h, 175px);
+  }
+}

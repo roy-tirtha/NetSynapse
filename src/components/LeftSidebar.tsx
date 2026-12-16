@@ -140,19 +140,21 @@ export function LeftSidebar({
         {mode === 'learning' && (
           <>
             <div className="section-label">OSPF Chapters (1–9)</div>
-            {LEARNING_CHAPTERS.map((ch, idx) => (
-              <button
-                key={ch.id}
-                className={`chapter-item ${idx === activeChapterIndex ? 'active' : ''}`}
-                onClick={() => onSelectChapter(idx)}
-              >
-                <span className="chapter-num">{ch.number}</span>
-                <span className="chapter-meta">
-                  <strong>{ch.title}</strong>
-                  <span>{ch.subtitle}</span>
-                </span>
-              </button>
-            ))}
+            <div className="chapter-list">
+              {LEARNING_CHAPTERS.map((ch, idx) => (
+                <button
+                  key={ch.id}
+                  className={`chapter-item ${idx === activeChapterIndex ? 'active' : ''}`}
+                  onClick={() => onSelectChapter(idx)}
+                >
+                  <span className="chapter-num">{ch.number}</span>
+                  <span className="chapter-meta">
+                    <strong>{ch.title}</strong>
+                    <span>{ch.subtitle}</span>
+                  </span>
+                </button>
+              ))}
+            </div>
 
             <div className="section-label" style={{ marginTop: 14 }}>
               Active Chapter Action
@@ -289,6 +291,7 @@ export function LeftSidebar({
                   if (newDeptName.trim()) {
                     onAddDepartment(newDeptName.trim(), newDeptSubnet.trim() || '10.10.5.0/24');
                     setNewDeptName('');
+                    setNewDeptSubnet(`10.10.${topology.departments.length + 5}.0/24`);
                   }
                 }}
               >

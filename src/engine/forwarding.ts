@@ -543,6 +543,22 @@ export function simulatePacketTransmission(
       const nextDeviceId =
         i === 0 ? dstDevice.id : dstGw.hopsToRouter[i - 1].device.id;
       const nextDevice = deviceMap.get(nextDeviceId)!;
+
+      // Record the egress router's L3 Connected-subnet lookup before L2 delivery
+      if (i === dstGw.hopsToRouter.length - 1) {
+        hops.push({
+          deviceId: dstGw.router.id,
+          deviceName: dstGw.router.name,
+          incomingLinkId: pathLinkIds[pathLinkIds.length - 1] ?? null,
+          outgoingLinkId: hop.link.id,
+          action: 'RouteLookup',
+          nextHopName: nextDevice.name,
+          costAccumulated,
+          hopCount: pathLinkIds.length,
+          note: `${dstGw.router.name} matches ${connectedMatch.destinationSubnet} (Connected) → forwarding onto local LAN toward ${dstDevice.name}.`,
+        });
+      }
+
       costAccumulated += hop.link.cost;
       pathDeviceIds.push(nextDevice.id);
       pathLinkIds.push(hop.link.id);

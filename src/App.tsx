@@ -372,6 +372,25 @@ export default function App() {
     }
     setInspectorTab(chapter.inspectorTab);
 
+    let workingEvents = timelineEvents;
+    let workingFrames = timelineFrames;
+    const isNominalChapter =
+      chapter.actionKind === 'play-hello' ||
+      chapter.actionKind === 'play-sync' ||
+      chapter.actionKind === 'show-lsdb' ||
+      chapter.actionKind === 'run-spf' ||
+      chapter.actionKind === 'show-routing';
+
+    if (isNominalChapter && failedLinkIds.size > 0) {
+      const freshFailed = new Set<string>();
+      setFailedLinkIds(freshFailed);
+      const snap = computeSimulationSnapshot(topology, freshFailed);
+      setTimelineEvents(snap.events);
+      setTimelineFrames(snap.frames);
+      workingEvents = snap.events;
+      workingFrames = snap.frames;
+    }
+
     switch (chapter.actionKind) {
       case 'reset-enterprise':
         guardDestructiveTopologyChange(
@@ -387,7 +406,7 @@ export default function App() {
         break;
       case 'play-hello': {
         cancelInFlightPacket();
-        const helloIdx = timelineEvents.findIndex((e) => e.phase === 'Discovery');
+        const helloIdx = workingEvents.findIndex((e) => e.phase === 'Discovery');
         setActiveEventIndex(helloIdx >= 0 ? helloIdx : 0);
         setProtocolPacketProgress(0);
         setIsPlaying(true);
@@ -395,31 +414,31 @@ export default function App() {
       }
       case 'play-sync': {
         cancelInFlightPacket();
-        const fullIdx = timelineEvents.findIndex(
+        const fullIdx = workingEvents.findIndex(
           (e) => e.phase === 'DatabaseSync' && e.packetType === 'LSAck'
         );
-        setActiveEventIndex(fullIdx >= 0 ? fullIdx : Math.max(0, timelineEvents.length - 1));
+        setActiveEventIndex(fullIdx >= 0 ? fullIdx : Math.max(0, workingEvents.length - 1));
         setIsPlaying(false);
         break;
       }
       case 'show-lsdb': {
         cancelInFlightPacket();
-        const lsdbIdx = timelineEvents.findIndex((e) => e.phase === 'SPF');
-        setActiveEventIndex(lsdbIdx >= 0 ? lsdbIdx : Math.max(0, timelineEvents.length - 1));
+        const lsdbIdx = workingEvents.findIndex((e) => e.phase === 'SPF');
+        setActiveEventIndex(lsdbIdx >= 0 ? lsdbIdx : Math.max(0, workingEvents.length - 1));
         setInspectorTab('lsdb');
         break;
       }
       case 'run-spf': {
         cancelInFlightPacket();
-        const spfIdx = timelineEvents.findIndex((e) => e.phase === 'SPF');
-        setActiveEventIndex(spfIdx >= 0 ? spfIdx : Math.max(0, timelineEvents.length - 1));
+        const spfIdx = workingEvents.findIndex((e) => e.phase === 'SPF');
+        setActiveEventIndex(spfIdx >= 0 ? spfIdx : Math.max(0, workingEvents.length - 1));
         setInspectorTab('spf');
         setSpfStepIndex(0);
         break;
       }
       case 'show-routing': {
         cancelInFlightPacket();
-        setActiveEventIndex(Math.max(0, timelineEvents.length - 1));
+        setActiveEventIndex(Math.max(0, workingFrames.length - 1));
         setInspectorTab('routing');
         break;
       }
@@ -430,10 +449,10 @@ export default function App() {
           topology.devices.find((d) => d.id === 'srv-fin')?.id ||
           endpoints[1]?.id ||
           packetDstId;
-        const convergedIdx = Math.max(0, timelineFrames.length - 1);
+        const convergedIdx = Math.max(0, workingFrames.length - 1);
         setActiveEventIndex(convergedIdx);
         if (src && dst && src !== dst) {
-          handleTransmitPacket(src, dst, timelineFrames[convergedIdx]);
+          handleTransmitPacket(src, dst, workingFrames[convergedIdx]);
         } else {
           showNotice('Need at least two distinct endpoints to transmit a packet.', true);
         }
@@ -444,6 +463,8 @@ export default function App() {
           topology.links.find((l) => l.id === 'l-it-fin')?.id || backboneLinks[0]?.id;
         if (linkToFail && !failedLinkIds.has(linkToFail)) {
           handleToggleLinkFailure(linkToFail);
+        } else if (linkToFail && failedLinkIds.has(linkToFail)) {
+          showNotice('Backbone link is already down; inspect the failover routes or restore it in Simulation Lab.');
         } else if (!linkToFail) {
           showNotice('No backbone router link available to fail in this topology.', true);
         }
@@ -621,7 +642,9 @@ export default function App() {
 
         <div className="topbar-actions">
           <span className={`pill ${blockingErrorCount > 0 ? 'err' : 'ok'}`}>
-            {blockingErrorCount > 0 ? `${blockingErrorCount} Config Errors` : 'OSPF Area 0 Ready'}
+            {blockingErrorCount > 0
+              ? `${blockingErrorCount} Config Error${blockingErrorCount > 1 ? 's' : ''}`
+              : 'OSPF Area 0 Ready'}
           </span>
           <button className="icon-btn" onClick={handleSaveLocal} title="Save topology locally">
             <Save size={14} />
@@ -775,6 +798,7 @@ export default function App() {
           <TopologyCanvas
             topology={topology}
             mode={mode}
+            theme={theme}
             selectedDeviceId={selectedDeviceId}
             selectedLinkId={selectedLinkId}
             connectSourceId={connectSourceId}
@@ -795,6 +819,8 @@ export default function App() {
               const dev = topology.devices.find((d) => d.id === id);
               if (dev?.type === 'router') {
                 setSpfRootRouterId(dev.id);
+              } else {
+                setInspectorTab('overview');
               }
             }}
             onSelectLink={(id) => {

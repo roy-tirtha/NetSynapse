@@ -15,6 +15,7 @@ export type AppMode = 'learning' | 'designer' | 'simulation';
 interface TopologyCanvasProps {
   topology: NetworkTopology;
   mode: AppMode;
+  theme: 'dark' | 'light';
   selectedDeviceId: string | null;
   selectedLinkId: string | null;
   connectSourceId: string | null;
@@ -36,6 +37,7 @@ interface TopologyCanvasProps {
 export function TopologyCanvas({
   topology,
   mode,
+  theme,
   selectedDeviceId,
   selectedLinkId,
   connectSourceId,
@@ -64,6 +66,7 @@ export function TopologyCanvas({
   } | null>(null);
   const [view, setView] = useState({ zoom: 1, panX: 0, panY: 0 });
   const didPanRef = useRef(false);
+  const suppressNextSvgClickRef = useRef(false);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -131,6 +134,31 @@ export function TopologyCanvas({
   const clearPointerState = () => {
     setDraggingId(null);
     setPanState(null);
+  };
+
+  const handleFitToScreen = () => {
+    if (topology.devices.length === 0) {
+      setView({ zoom: 1, panX: 0, panY: 0 });
+      return;
+    }
+    const xs = topology.devices.map((d) => d.x);
+    const ys = topology.devices.map((d) => d.y);
+    const minX = Math.min(...xs) - 70;
+    const maxX = Math.max(...xs) + 70;
+    const minY = Math.min(...ys) - 65;
+    const maxY = Math.max(...ys) + 70;
+    const boxW = Math.max(200, maxX - minX);
+    const boxH = Math.max(150, maxY - minY);
+    const zoom = Math.max(0.5, Math.min(1.6, Math.min(1000 / boxW, 600 / boxH)));
+    const centerX = (minX + maxX) / 2;
+    const centerY = (minY + maxY) / 2;
+    const panX = 500 - centerX * zoom;
+    const panY = 300 - centerY * zoom;
+    setView({
+      zoom: Number(zoom.toFixed(2)),
+      panX: Math.round(panX),
+      panY: Math.round(panY),
+    });
   };
 
   // Synchronized animated dot: data packet or OSPF control packet
@@ -230,7 +258,9 @@ export function TopologyCanvas({
                   ? `Select target device to link from ${deviceMap.get(connectSourceId)?.name} (Esc to cancel)`
                   : 'Connect Mode: Click source device (Esc to cancel)'
                 : 'Designer: Drag nodes or click to edit'
-              : 'OSPF Area 0.0.0.0 · Blueprint View'}
+              : theme === 'light'
+                ? 'OSPF Area 0.0.0.0 · Light Paper View'
+                : 'OSPF Area 0.0.0.0 · Blueprint View'}
           </span>
           {spfTreeEdges.length > 0 && <span className="pill ok">SPT Highlight Active</span>}
         </div>
@@ -256,7 +286,7 @@ export function TopologyCanvas({
             style={{ background: 'var(--panel)', fontSize: 10 }}
             title="Fit to screen"
             aria-label="Fit to screen"
-            onClick={() => setView({ zoom: 1, panX: 0, panY: 0 })}
+            onClick={handleFitToScreen}
           >
             <Maximize2 size={12} />
             Fit
@@ -297,6 +327,10 @@ export function TopologyCanvas({
         onPointerCancel={clearPointerState}
         onLostPointerCapture={clearPointerState}
         onClick={(e) => {
+          if (suppressNextSvgClickRef.current) {
+            suppressNextSvgClickRef.current = false;
+            return;
+          }
           if (didPanRef.current) {
             didPanRef.current = false;
             return;
@@ -350,91 +384,110 @@ export function TopologyCanvas({
             </g>
           ))}
 
-          {topology.links.map((link) => {
-            const src = deviceMap.get(link.sourceDeviceId);
-            const dst = deviceMap.get(link.targetDeviceId);
-            if (!src || !dst) return null;
+          {(() => {
+            // Precompute link label positions and offset overlapping midpoints (e.g. crossing diagonals)
+            const placedLabels: { x: number; y: number }[] = [];
+            return topology.links.map((link) => {
+              const src = deviceMap.get(link.sourceDeviceId);
+              const dst = deviceMap.get(link.targetDeviceId);
+              if (!src || !dst) return null;
 
-            const isDown = !link.enabled || activeFailedLinkIds.has(link.id);
-            const isSelected = selectedLinkId === link.id;
-            const isPacketPath = packetLinkSet.has(link.id);
-            const isSpfEdge = spfLinkSet.has(link.id);
-            const isBackbone = src.type === 'router' && dst.type === 'router';
-            const isActiveEventLink = activeEvent?.linkId === link.id;
+              const isDown = !link.enabled || activeFailedLinkIds.has(link.id);
+              const isSelected = selectedLinkId === link.id;
+              const isPacketPath = packetLinkSet.has(link.id);
+              const isSpfEdge = spfLinkSet.has(link.id);
+              const isBackbone = src.type === 'router' && dst.type === 'router';
+              const isActiveEventLink = activeEvent?.linkId === link.id;
 
-            let stroke = isBackbone ? 'var(--line)' : 'var(--line-mid)';
-            let strokeWidth = isBackbone ? 2.2 : 1.5;
-            let dashArray: string | undefined = isBackbone ? undefined : '4 3';
+              let stroke = isBackbone ? 'var(--line)' : 'var(--line-mid)';
+              let strokeWidth = isBackbone ? 2.2 : 1.5;
+              let dashArray: string | undefined = isBackbone ? undefined : '4 3';
 
-            if (isDown) {
-              stroke = 'var(--red)';
-              dashArray = '6 4';
-              strokeWidth = 2;
-            } else if (isPacketPath) {
-              stroke = 'var(--green)';
-              strokeWidth = 3.2;
-              dashArray = undefined;
-            } else if (isActiveEventLink) {
-              stroke = 'var(--amber)';
-              strokeWidth = 3;
-            } else if (isSpfEdge) {
-              stroke = 'var(--blue)';
-              strokeWidth = 2.8;
-            }
+              if (isDown) {
+                stroke = 'var(--red)';
+                dashArray = '6 4';
+                strokeWidth = 2;
+              } else if (isPacketPath) {
+                stroke = 'var(--green)';
+                strokeWidth = 3.2;
+                dashArray = undefined;
+              } else if (isActiveEventLink) {
+                stroke = 'var(--amber)';
+                strokeWidth = 3;
+              } else if (isSpfEdge) {
+                stroke = 'var(--blue)';
+                strokeWidth = 2.8;
+              }
 
-            const midX = (src.x + dst.x) / 2;
-            const midY = (src.y + dst.y) / 2;
+              const showBadge = isBackbone || isDown || isSelected;
+              let tLabel = 0.5;
+              if (showBadge) {
+                const baseX = (src.x + dst.x) / 2;
+                const baseY = (src.y + dst.y) / 2;
+                const collides = placedLabels.some(
+                  (p) => Math.hypot(p.x - baseX, p.y - baseY) < 44
+                );
+                if (collides) {
+                  tLabel = 0.34;
+                }
+              }
+              const midX = src.x + (dst.x - src.x) * tLabel;
+              const midY = src.y + (dst.y - src.y) * tLabel;
+              if (showBadge) {
+                placedLabels.push({ x: midX, y: midY });
+              }
 
-            return (
-              <g key={link.id} onClick={(e) => handleLinkClick(e, link)} style={{ cursor: 'pointer' }}>
-                <line x1={src.x} y1={src.y} x2={dst.x} y2={dst.y} stroke="transparent" strokeWidth={14} />
-                {isSelected && (
+              return (
+                <g key={link.id} onClick={(e) => handleLinkClick(e, link)} style={{ cursor: 'pointer' }}>
+                  <line x1={src.x} y1={src.y} x2={dst.x} y2={dst.y} stroke="transparent" strokeWidth={14} />
+                  {isSelected && (
+                    <line
+                      x1={src.x}
+                      y1={src.y}
+                      x2={dst.x}
+                      y2={dst.y}
+                      stroke="var(--ink-strong)"
+                      strokeWidth={strokeWidth + 4}
+                      strokeOpacity={0.35}
+                    />
+                  )}
                   <line
                     x1={src.x}
                     y1={src.y}
                     x2={dst.x}
                     y2={dst.y}
-                    stroke="var(--ink-strong)"
-                    strokeWidth={strokeWidth + 4}
-                    strokeOpacity={0.35}
+                    stroke={stroke}
+                    strokeWidth={strokeWidth}
+                    strokeDasharray={dashArray}
                   />
-                )}
-                <line
-                  x1={src.x}
-                  y1={src.y}
-                  x2={dst.x}
-                  y2={dst.y}
-                  stroke={stroke}
-                  strokeWidth={strokeWidth}
-                  strokeDasharray={dashArray}
-                />
-                {(isBackbone || isDown || isSelected) && (
-                  <g transform={`translate(${midX}, ${midY})`}>
-                    <rect
-                      x={-22}
-                      y={-9}
-                      width={44}
-                      height={18}
-                      rx={2}
-                      fill="var(--panel)"
-                      stroke={isDown ? 'var(--red)' : isSelected ? 'var(--ink-strong)' : 'var(--line-mid)'}
-                      strokeWidth={1}
-                    />
-                    <text
-                      x={0}
-                      y={3.5}
-                      textAnchor="middle"
-                      fontSize="9.5"
-                      fontWeight="700"
-                      fill={isDown ? 'var(--red)' : 'var(--ink)'}
-                    >
-                      {isDown ? 'DOWN' : `C:${link.cost}`}
-                    </text>
-                  </g>
-                )}
-              </g>
-            );
-          })}
+                  {showBadge && (
+                    <g transform={`translate(${midX}, ${midY})`}>
+                      <rect
+                        x={-22}
+                        y={-9}
+                        width={44}
+                        height={18}
+                        rx={2}
+                        fill="var(--panel)"
+                        stroke={isDown ? 'var(--red)' : isSelected ? 'var(--ink-strong)' : 'var(--line-mid)'}
+                        strokeWidth={1}
+                      />
+                      <text
+                        x={0}
+                        y={3.5}
+                        textAnchor="middle"
+                        fontSize="9.5"
+                        fontWeight="700"
+                        fill={isDown ? 'var(--red)' : 'var(--ink)'}
+                      >
+                        {isDown ? 'DOWN' : `C:${link.cost}`}
+                      </text>
+                    </g>
+                  )}
+                </g>
+              );
+            });
+          })()}
 
           {topology.devices.map((device) => {
             const isSelected = selectedDeviceId === device.id;
@@ -453,6 +506,8 @@ export function TopologyCanvas({
                 onPointerDown={(e) => {
                   if (mode === 'designer' && !isConnectMode) {
                     e.stopPropagation();
+                    suppressNextSvgClickRef.current = true;
+                    onSelectDevice(device.id);
                     setDraggingId(device.id);
                     svgRef.current?.setPointerCapture(e.pointerId);
                   }

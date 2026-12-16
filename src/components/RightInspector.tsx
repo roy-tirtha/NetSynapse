@@ -102,6 +102,9 @@ export function RightInspector({
       ? activeFrame.routingTablesByRouter[activeRouter.id] || []
       : [];
 
+  const ospfTabsDisabled =
+    Boolean(selectedLink) || (Boolean(selectedDevice) && selectedDevice?.type !== 'router');
+
   return (
     <aside className="panel panel-right">
       <div className="panel-header">
@@ -131,15 +134,25 @@ export function RightInspector({
             { id: 'spf', label: 'SPF' },
             { id: 'routing', label: 'Routes' },
           ] as const
-        ).map((t) => (
-          <button
-            key={t.id}
-            className={`tab-btn ${activeTab === t.id ? 'active' : ''}`}
-            onClick={() => onChangeTab(t.id)}
-          >
-            {t.label}
-          </button>
-        ))}
+        ).map((t) => {
+          const isOspfTab = t.id !== 'overview';
+          const disabled = isOspfTab && ospfTabsDisabled;
+          return (
+            <button
+              key={t.id}
+              className={`tab-btn ${activeTab === t.id ? 'active' : ''}`}
+              disabled={disabled}
+              title={
+                disabled
+                  ? 'Select a router to inspect OSPF protocol state'
+                  : undefined
+              }
+              onClick={() => onChangeTab(t.id)}
+            >
+              {t.label}
+            </button>
+          );
+        })}
       </div>
 
       <div className="panel-body">
@@ -164,7 +177,7 @@ export function RightInspector({
                     onChange={(e) =>
                       onUpdateLink({
                         ...selectedLink,
-                        cost: Math.max(1, Number(e.target.value) || 1),
+                        cost: Math.min(65535, Math.max(1, Number(e.target.value) || 1)),
                       })
                     }
                   />

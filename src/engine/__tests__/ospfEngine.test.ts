@@ -157,6 +157,16 @@ describe('NetSynapse State-Driven OSPF Engine', () => {
     const pkt1 = simulatePacketTransmission(topo, finalFrame, 'pc-hr', 'srv-fin');
     expect(pkt1.delivered).toBe(true);
     expect(pkt1.pathDeviceIds).toEqual(['pc-hr', 'sw-hr', 'r-hr', 'r-it', 'r-fin', 'sw-fin', 'srv-fin']);
+    expect(pkt1.hops.map((h) => h.deviceId)).toEqual([
+      'pc-hr',
+      'sw-hr',
+      'r-hr',
+      'r-it',
+      'r-fin',
+      'sw-fin',
+      'srv-fin',
+    ]);
+    expect(pkt1.hops.find((h) => h.deviceId === 'r-fin')?.action).toBe('RouteLookup');
 
     // Fail l-it-fin using appendTopologyChangeFrames
     const failedSet = new Set(['l-it-fin']);

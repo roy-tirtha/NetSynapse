@@ -22,6 +22,21 @@ export function addDeviceToTopology(
   const defaultGw =
     defaultRouter?.interfaces.find((i) => i.ip && i.prefixLen < 30)?.ip || '10.10.1.1';
 
+  const usedIps = new Set(
+    topology.devices.flatMap((d) => d.interfaces.map((i) => i.ip).filter(Boolean))
+  );
+  const usedRouterIds = new Set(
+    topology.devices.map((d) => d.routerId).filter(Boolean)
+  );
+  let nextHostOctet = 100 + count;
+  while (usedIps.has(`10.10.1.${nextHostOctet}`) && nextHostOctet < 254) {
+    nextHostOctet++;
+  }
+  let nextRidOctet = count;
+  while (usedRouterIds.has(`10.0.0.${nextRidOctet}`) && nextRidOctet < 254) {
+    nextRidOctet++;
+  }
+
   const newDevice: Device = {
     id,
     name: `${prefix}-${count}`,
@@ -29,7 +44,7 @@ export function addDeviceToTopology(
     departmentId: defaultDept,
     x,
     y,
-    routerId: type === 'router' ? `10.0.0.${count}` : undefined,
+    routerId: type === 'router' ? `10.0.0.${nextRidOctet}` : undefined,
     ospfEnabled: type === 'router' ? true : undefined,
     areaId: type === 'router' ? '0.0.0.0' : undefined,
     defaultGateway: type === 'pc' || type === 'server' ? defaultGw : undefined,
@@ -39,7 +54,7 @@ export function addDeviceToTopology(
             {
               id: `${id}-eth0`,
               name: 'Eth0',
-              ip: `10.10.1.${100 + count}`,
+              ip: `10.10.1.${nextHostOctet}`,
               subnetMask: '255.255.255.0',
               prefixLen: 24,
               ospfEnabled: false,
