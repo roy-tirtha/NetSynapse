@@ -18,6 +18,7 @@ An interactive, browser-based enterprise network simulation platform that makes 
   <img src="https://img.shields.io/badge/OSPF-Area%200%20(0.0.0.0)-22c55e?style=flat-square" alt="OSPF Area 0" />
   <img src="https://img.shields.io/badge/Vitest-12%2F12%20Passing-10b981?style=flat-square&logo=vitest&logoColor=white" alt="Vitest 12/12 Passing" />
   <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-475569?style=flat-square" alt="Windows | macOS | Linux" />
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-f59e0b?style=flat-square" alt="License: MIT" /></a>
 </p>
 
 <p>
@@ -60,7 +61,8 @@ An interactive, browser-based enterprise network simulation platform that makes 
 15. [❓ Frequently Asked Questions](#-frequently-asked-questions)
 16. [🎓 Educational Scope and Limitations](#-educational-scope-and-limitations)
 17. [📚 Additional Documentation](#-additional-documentation)
-18. [🙏 Credits and Attribution](#-credits-and-attribution)
+18. [👨‍💻 Author & Acknowledgments](#-author--acknowledgments)
+19. [📜 License](#-license)
 
 ---
 
@@ -619,9 +621,35 @@ To keep the learning experience focused and approachable, NetSynapse v1.0 models
 
 ---
 
-## 🙏 Credits and Attribution
+## 👨‍💻 Author & Acknowledgments
 
-- **Project**: NetSynapse — *Design and Simulation of an Enterprise Network Using OSPF*
-- **Repository**: [https://github.com/roy-tirtha/NetSynapse](https://github.com/roy-tirtha/NetSynapse)
-- **Icons**: Interface iconography powered by [Lucide](https://lucide.dev/).
-- **Documentation Assets**: All screenshots in `docs/assets/screenshots/` were captured directly from the stable NetSynapse v1.0 application running on `main`.
+**Tirtha Roy**
+Project Developer & Maintainer
+[GitHub — @roy-tirtha](https://github.com/roy-tirtha)
+
+### 🎨 Design Inspiration
+
+Special acknowledgment to the following projects for inspiring NetSynapse's visual language and interactive educational experience:
+
+- [Protocol Explorer](https://protocol-explorer-alpha.vercel.app) — Interactive network protocol visualization.
+- [Designed to Scale](https://designed-to-scale.vercel.app) — Technical illustrations and blueprint-inspired system design.
+
+### 🧩 Open-Source Technologies
+
+Built using [React](https://react.dev), [TypeScript](https://www.typescriptlang.org), [Vite](https://vite.dev), [Lucide](https://lucide.dev) and [Vitest](https://vitest.dev).
+
+---
+
+## 📜 License
+
+NetSynapse is licensed under the MIT License, allowing you to use, study, modify and distribute the software subject to its license terms.
+
+Copyright © 2026 Tirtha Roy
+
+See the [LICENSE](LICENSE) file for full details.
+
+---
+
+<p align="center">
+  Built with curiosity, creativity and a passion for computer networking. 🌐
+</p>

@@ -2,6 +2,7 @@
   "name": "netsynapse",
   "private": true,
   "version": "1.0.0",
+  "license": "MIT",
   "type": "module",
   "description": "Design and Simulation of an Enterprise Network Using OSPF",
   "scripts": {
