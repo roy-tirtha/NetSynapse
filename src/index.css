@@ -543,6 +543,8 @@ select:focus {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
   pointer-events: none;
   z-index: 5;
 }

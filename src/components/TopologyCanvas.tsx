@@ -1,4 +1,5 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+import { Maximize2, ZoomIn, ZoomOut } from 'lucide-react';
 import {
   Device,
   NetworkLink,
@@ -18,7 +19,7 @@ interface TopologyCanvasProps {
   selectedLinkId: string | null;
   connectSourceId: string | null;
   isConnectMode: boolean;
-  failedLinkIds: Set<string>;
+  activeFailedLinkIds: Set<string>;
   activeEvent: SimulationEvent | null;
   protocolPacketProgress: number;
   activePacket: PacketTransmissionResult | null;
@@ -28,6 +29,7 @@ interface TopologyCanvasProps {
   onSelectLink: (linkId: string) => void;
   onMoveDevice: (deviceId: string, x: number, y: number) => void;
   onConnectDevices: (sourceId: string, targetId: string) => void;
+  onCancelConnectOrAdd: () => void;
   onCanvasClickEmpty: (x: number, y: number) => void;
 }
 
@@ -38,7 +40,7 @@ export function TopologyCanvas({
   selectedLinkId,
   connectSourceId,
   isConnectMode,
-  failedLinkIds,
+  activeFailedLinkIds,
   activeEvent,
   protocolPacketProgress,
   activePacket,
@@ -48,10 +50,30 @@ export function TopologyCanvas({
   onSelectLink,
   onMoveDevice,
   onConnectDevices,
+  onCancelConnectOrAdd,
   onCanvasClickEmpty,
 }: TopologyCanvasProps) {
   const svgRef = useRef<SVGSVGElement | null>(null);
+  const worldRef = useRef<SVGGElement | null>(null);
   const [draggingId, setDraggingId] = useState<string | null>(null);
+  const [panState, setPanState] = useState<{
+    startX: number;
+    startY: number;
+    origPanX: number;
+    origPanY: number;
+  } | null>(null);
+  const [view, setView] = useState({ zoom: 1, panX: 0, panY: 0 });
+  const didPanRef = useRef(false);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onCancelConnectOrAdd();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onCancelConnectOrAdd]);
 
   const deviceMap = new Map(topology.devices.map((d) => [d.id, d]));
   const deptMap = new Map(topology.departments.map((d) => [d.id, d]));
@@ -59,9 +81,22 @@ export function TopologyCanvas({
   const spfLinkSet = new Set(spfTreeEdges.map((e) => e.linkId));
   const packetLinkSet = new Set(activePacket?.delivered ? activePacket.pathLinkIds : []);
 
-  const toSvgCoords = (clientX: number, clientY: number) => {
+  // Inverse screen transformation matrix for exact SVG world coordinates
+  const toWorldCoords = (clientX: number, clientY: number) => {
     const svg = svgRef.current;
-    if (!svg) return { x: 500, y: 300 };
+    const world = worldRef.current;
+    if (!svg || !world) return { x: 500, y: 300 };
+    const ctm = world.getScreenCTM();
+    if (ctm) {
+      const pt = svg.createSVGPoint();
+      pt.x = clientX;
+      pt.y = clientY;
+      const mapped = pt.matrixTransform(ctm.inverse());
+      return {
+        x: Math.max(40, Math.min(960, Math.round(mapped.x))),
+        y: Math.max(40, Math.min(560, Math.round(mapped.y))),
+      };
+    }
     const rect = svg.getBoundingClientRect();
     const x = ((clientX - rect.left) / rect.width) * 1000;
     const y = ((clientY - rect.top) / rect.height) * 600;
@@ -72,13 +107,30 @@ export function TopologyCanvas({
   };
 
   const handlePointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
-    if (!draggingId || mode !== 'designer') return;
-    const pt = toSvgCoords(e.clientX, e.clientY);
-    onMoveDevice(draggingId, pt.x, pt.y);
+    if (draggingId && mode === 'designer') {
+      const pt = toWorldCoords(e.clientX, e.clientY);
+      onMoveDevice(draggingId, pt.x, pt.y);
+      return;
+    }
+    if (panState) {
+      const dx = e.clientX - panState.startX;
+      const dy = e.clientY - panState.startY;
+      if (Math.abs(dx) > 3 || Math.abs(dy) > 3) {
+        didPanRef.current = true;
+      }
+      const svg = svgRef.current;
+      const scale = svg ? 1000 / Math.max(1, svg.getBoundingClientRect().width) : 1;
+      setView((v) => ({
+        ...v,
+        panX: panState.origPanX + dx * scale,
+        panY: panState.origPanY + dy * scale,
+      }));
+    }
   };
 
-  const handlePointerUp = () => {
-    if (draggingId) setDraggingId(null);
+  const clearPointerState = () => {
+    setDraggingId(null);
+    setPanState(null);
   };
 
   // Synchronized animated dot: data packet or OSPF control packet
@@ -97,7 +149,11 @@ export function TopologyCanvas({
           x: dA.x + (dB.x - dA.x) * t,
           y: dA.y + (dB.y - dA.y) * t,
           label: isAtEndAndDropped ? 'DROP' : 'ICMP',
-          color: isAtEndAndDropped ? 'var(--red)' : activePacket.delivered ? 'var(--green)' : 'var(--amber)',
+          color: isAtEndAndDropped
+            ? 'var(--red)'
+            : activePacket.delivered
+              ? 'var(--green)'
+              : 'var(--amber)',
         };
       }
     } else if (!activePacket.delivered && activePacket.pathDeviceIds.length === 1) {
@@ -155,7 +211,7 @@ export function TopologyCanvas({
     if (mode === 'designer' && isConnectMode) {
       if (!connectSourceId) {
         onSelectDevice(device.id);
-      } else if (connectSourceId !== device.id) {
+      } else {
         onConnectDevices(connectSourceId, device.id);
       }
       return;
@@ -171,29 +227,81 @@ export function TopologyCanvas({
             {mode === 'designer'
               ? isConnectMode
                 ? connectSourceId
-                  ? `Select target device to link from ${deviceMap.get(connectSourceId)?.name}`
-                  : 'Connect Mode: Click source device'
+                  ? `Select target device to link from ${deviceMap.get(connectSourceId)?.name} (Esc to cancel)`
+                  : 'Connect Mode: Click source device (Esc to cancel)'
                 : 'Designer: Drag nodes or click to edit'
               : 'OSPF Area 0.0.0.0 · Blueprint View'}
           </span>
           {spfTreeEdges.length > 0 && <span className="pill ok">SPT Highlight Active</span>}
         </div>
-        {failedLinkIds.size > 0 && (
-          <span className="pill err">
-            {failedLinkIds.size} Link{failedLinkIds.size > 1 ? 's' : ''} Down
-          </span>
-        )}
+        <div style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
+          {activeFailedLinkIds.size > 0 && (
+            <span className="pill err">
+              {activeFailedLinkIds.size} Link{activeFailedLinkIds.size > 1 ? 's' : ''} Down
+            </span>
+          )}
+          <button
+            className="icon-btn"
+            style={{ background: 'var(--panel)' }}
+            title="Zoom out"
+            aria-label="Zoom out"
+            onClick={() =>
+              setView((v) => ({ ...v, zoom: Math.max(0.5, Number((v.zoom - 0.15).toFixed(2))) }))
+            }
+          >
+            <ZoomOut size={13} />
+          </button>
+          <button
+            className="icon-btn"
+            style={{ background: 'var(--panel)', fontSize: 10 }}
+            title="Fit to screen"
+            aria-label="Fit to screen"
+            onClick={() => setView({ zoom: 1, panX: 0, panY: 0 })}
+          >
+            <Maximize2 size={12} />
+            Fit
+          </button>
+          <button
+            className="icon-btn"
+            style={{ background: 'var(--panel)' }}
+            title="Zoom in"
+            aria-label="Zoom in"
+            onClick={() =>
+              setView((v) => ({ ...v, zoom: Math.min(2.0, Number((v.zoom + 0.15).toFixed(2))) }))
+            }
+          >
+            <ZoomIn size={13} />
+          </button>
+        </div>
       </div>
 
       <svg
         ref={svgRef}
         viewBox="0 0 1000 600"
         preserveAspectRatio="xMidYMid meet"
-        style={{ width: '100%', height: '100%', display: 'block', userSelect: 'none' }}
+        style={{ width: '100%', height: '100%', display: 'block', userSelect: 'none', touchAction: 'none' }}
+        onPointerDown={(e) => {
+          if (e.target === svgRef.current || (e.target as Element).getAttribute('data-bg') === '1') {
+            didPanRef.current = false;
+            setPanState({
+              startX: e.clientX,
+              startY: e.clientY,
+              origPanX: view.panX,
+              origPanY: view.panY,
+            });
+            e.currentTarget.setPointerCapture(e.pointerId);
+          }
+        }}
         onPointerMove={handlePointerMove}
-        onPointerUp={handlePointerUp}
+        onPointerUp={clearPointerState}
+        onPointerCancel={clearPointerState}
+        onLostPointerCapture={clearPointerState}
         onClick={(e) => {
-          const pt = toSvgCoords(e.clientX, e.clientY);
+          if (didPanRef.current) {
+            didPanRef.current = false;
+            return;
+          }
+          const pt = toWorldCoords(e.clientX, e.clientY);
           onCanvasClickEmpty(pt.x, pt.y);
         }}
       >
@@ -203,226 +311,222 @@ export function TopologyCanvas({
           </pattern>
         </defs>
 
-        <rect width="1000" height="600" fill="url(#blueprintGrid)" />
+        <rect width="1000" height="600" fill="url(#blueprintGrid)" data-bg="1" />
 
-        {topology.devices.length === 0 && (
-          <text
-            x={500}
-            y={300}
-            textAnchor="middle"
-            fontSize="13"
-            fill="var(--muted)"
-          >
-            Empty Topology — Select a device in the Topology Palette and click here to place it.
-          </text>
-        )}
-
-        {deptZones.map(({ dept, minX, minY, width, height }) => (
-          <g key={dept.id}>
-            <rect
-              x={minX}
-              y={minY}
-              width={width}
-              height={height}
-              rx={4}
-              fill="none"
-              stroke={dept.color}
-              strokeOpacity={0.38}
-              strokeDasharray="5 4"
-              strokeWidth={1.2}
-            />
-            <text
-              x={minX + 6}
-              y={minY + 13}
-              fill={dept.color}
-              fontSize="9.5"
-              fontWeight="700"
-              letterSpacing="0.06em"
-            >
-              {dept.name.toUpperCase()} · {dept.subnet}
+        <g
+          ref={worldRef}
+          transform={`translate(${view.panX}, ${view.panY}) scale(${view.zoom})`}
+        >
+          {topology.devices.length === 0 && (
+            <text x={500} y={300} textAnchor="middle" fontSize="13" fill="var(--muted)">
+              Empty Topology — Select a device in the Topology Palette and click here to place it.
             </text>
-          </g>
-        ))}
+          )}
 
-        {topology.links.map((link) => {
-          const src = deviceMap.get(link.sourceDeviceId);
-          const dst = deviceMap.get(link.targetDeviceId);
-          if (!src || !dst) return null;
+          {deptZones.map(({ dept, minX, minY, width, height }) => (
+            <g key={dept.id}>
+              <rect
+                x={minX}
+                y={minY}
+                width={width}
+                height={height}
+                rx={4}
+                fill="none"
+                stroke={dept.color}
+                strokeOpacity={0.38}
+                strokeDasharray="5 4"
+                strokeWidth={1.2}
+              />
+              <text
+                x={minX + 6}
+                y={minY + 13}
+                fill={dept.color}
+                fontSize="9.5"
+                fontWeight="700"
+                letterSpacing="0.06em"
+              >
+                {dept.name.toUpperCase()} · {dept.subnet}
+              </text>
+            </g>
+          ))}
 
-          const isDown = !link.enabled || failedLinkIds.has(link.id);
-          const isSelected = selectedLinkId === link.id;
-          const isPacketPath = packetLinkSet.has(link.id);
-          const isSpfEdge = spfLinkSet.has(link.id);
-          const isBackbone = src.type === 'router' && dst.type === 'router';
-          const isActiveEventLink = activeEvent?.linkId === link.id;
+          {topology.links.map((link) => {
+            const src = deviceMap.get(link.sourceDeviceId);
+            const dst = deviceMap.get(link.targetDeviceId);
+            if (!src || !dst) return null;
 
-          let stroke = isBackbone ? 'var(--line)' : 'var(--line-mid)';
-          let strokeWidth = isBackbone ? 2.2 : 1.5;
-          let dashArray: string | undefined = isBackbone ? undefined : '4 3';
+            const isDown = !link.enabled || activeFailedLinkIds.has(link.id);
+            const isSelected = selectedLinkId === link.id;
+            const isPacketPath = packetLinkSet.has(link.id);
+            const isSpfEdge = spfLinkSet.has(link.id);
+            const isBackbone = src.type === 'router' && dst.type === 'router';
+            const isActiveEventLink = activeEvent?.linkId === link.id;
 
-          if (isDown) {
-            stroke = 'var(--red)';
-            dashArray = '6 4';
-            strokeWidth = 2;
-          } else if (isPacketPath) {
-            stroke = 'var(--green)';
-            strokeWidth = 3.2;
-            dashArray = undefined;
-          } else if (isActiveEventLink) {
-            stroke = 'var(--amber)';
-            strokeWidth = 3;
-          } else if (isSpfEdge) {
-            stroke = 'var(--blue)';
-            strokeWidth = 2.8;
-          }
+            let stroke = isBackbone ? 'var(--line)' : 'var(--line-mid)';
+            let strokeWidth = isBackbone ? 2.2 : 1.5;
+            let dashArray: string | undefined = isBackbone ? undefined : '4 3';
 
-          const midX = (src.x + dst.x) / 2;
-          const midY = (src.y + dst.y) / 2;
+            if (isDown) {
+              stroke = 'var(--red)';
+              dashArray = '6 4';
+              strokeWidth = 2;
+            } else if (isPacketPath) {
+              stroke = 'var(--green)';
+              strokeWidth = 3.2;
+              dashArray = undefined;
+            } else if (isActiveEventLink) {
+              stroke = 'var(--amber)';
+              strokeWidth = 3;
+            } else if (isSpfEdge) {
+              stroke = 'var(--blue)';
+              strokeWidth = 2.8;
+            }
 
-          return (
-            <g
-              key={link.id}
-              onClick={(e) => handleLinkClick(e, link)}
-              style={{ cursor: 'pointer' }}
-            >
-              <line x1={src.x} y1={src.y} x2={dst.x} y2={dst.y} stroke="transparent" strokeWidth={14} />
-              {isSelected && (
+            const midX = (src.x + dst.x) / 2;
+            const midY = (src.y + dst.y) / 2;
+
+            return (
+              <g key={link.id} onClick={(e) => handleLinkClick(e, link)} style={{ cursor: 'pointer' }}>
+                <line x1={src.x} y1={src.y} x2={dst.x} y2={dst.y} stroke="transparent" strokeWidth={14} />
+                {isSelected && (
+                  <line
+                    x1={src.x}
+                    y1={src.y}
+                    x2={dst.x}
+                    y2={dst.y}
+                    stroke="var(--ink-strong)"
+                    strokeWidth={strokeWidth + 4}
+                    strokeOpacity={0.35}
+                  />
+                )}
                 <line
                   x1={src.x}
                   y1={src.y}
                   x2={dst.x}
                   y2={dst.y}
-                  stroke="var(--ink-strong)"
-                  strokeWidth={strokeWidth + 4}
-                  strokeOpacity={0.35}
+                  stroke={stroke}
+                  strokeWidth={strokeWidth}
+                  strokeDasharray={dashArray}
                 />
-              )}
-              <line
-                x1={src.x}
-                y1={src.y}
-                x2={dst.x}
-                y2={dst.y}
-                stroke={stroke}
-                strokeWidth={strokeWidth}
-                strokeDasharray={dashArray}
-              />
-              {(isBackbone || isDown || isSelected) && (
-                <g transform={`translate(${midX}, ${midY})`}>
-                  <rect
-                    x={-22}
-                    y={-9}
-                    width={44}
-                    height={18}
-                    rx={2}
-                    fill="var(--panel)"
-                    stroke={isDown ? 'var(--red)' : isSelected ? 'var(--ink-strong)' : 'var(--line-mid)'}
-                    strokeWidth={1}
+                {(isBackbone || isDown || isSelected) && (
+                  <g transform={`translate(${midX}, ${midY})`}>
+                    <rect
+                      x={-22}
+                      y={-9}
+                      width={44}
+                      height={18}
+                      rx={2}
+                      fill="var(--panel)"
+                      stroke={isDown ? 'var(--red)' : isSelected ? 'var(--ink-strong)' : 'var(--line-mid)'}
+                      strokeWidth={1}
+                    />
+                    <text
+                      x={0}
+                      y={3.5}
+                      textAnchor="middle"
+                      fontSize="9.5"
+                      fontWeight="700"
+                      fill={isDown ? 'var(--red)' : 'var(--ink)'}
+                    >
+                      {isDown ? 'DOWN' : `C:${link.cost}`}
+                    </text>
+                  </g>
+                )}
+              </g>
+            );
+          })}
+
+          {topology.devices.map((device) => {
+            const isSelected = selectedDeviceId === device.id;
+            const isConnectSrc = connectSourceId === device.id;
+            const isEventNode =
+              activeEvent &&
+              (activeEvent.sourceDeviceId === device.id || activeEvent.targetDeviceId === device.id);
+            const dept = deptMap.get(device.departmentId);
+            const primaryIp = device.interfaces.find((i) => i.ip)?.ip || device.routerId || '';
+
+            return (
+              <g
+                key={device.id}
+                transform={`translate(${device.x}, ${device.y})`}
+                style={{ cursor: mode === 'designer' && !isConnectMode ? 'grab' : 'pointer' }}
+                onPointerDown={(e) => {
+                  if (mode === 'designer' && !isConnectMode) {
+                    e.stopPropagation();
+                    setDraggingId(device.id);
+                    svgRef.current?.setPointerCapture(e.pointerId);
+                  }
+                }}
+                onClick={(e) => handleDeviceClick(e, device)}
+              >
+                {(isSelected || isConnectSrc || isEventNode) && (
+                  <circle
+                    cx={0}
+                    cy={0}
+                    r={27}
+                    fill="none"
+                    stroke={isConnectSrc ? 'var(--green)' : isEventNode ? 'var(--amber)' : 'var(--blue)'}
+                    strokeWidth={1.8}
+                    strokeDasharray={isConnectSrc ? '4 3' : undefined}
+                    className={isEventNode ? 'pulse-ring' : undefined}
                   />
-                  <text
-                    x={0}
-                    y={3.5}
-                    textAnchor="middle"
-                    fontSize="9.5"
-                    fontWeight="700"
-                    fill={isDown ? 'var(--red)' : 'var(--ink)'}
-                  >
-                    {isDown ? 'DOWN' : `C:${link.cost}`}
-                  </text>
-                </g>
-              )}
-            </g>
-          );
-        })}
+                )}
 
-        {topology.devices.map((device) => {
-          const isSelected = selectedDeviceId === device.id;
-          const isConnectSrc = connectSourceId === device.id;
-          const isEventNode =
-            activeEvent &&
-            (activeEvent.sourceDeviceId === device.id || activeEvent.targetDeviceId === device.id);
-          const dept = deptMap.get(device.departmentId);
-          const primaryIp = device.interfaces.find((i) => i.ip)?.ip || device.routerId || '';
-
-          return (
-            <g
-              key={device.id}
-              transform={`translate(${device.x}, ${device.y})`}
-              style={{ cursor: mode === 'designer' && !isConnectMode ? 'grab' : 'pointer' }}
-              onPointerDown={(e) => {
-                if (mode === 'designer' && !isConnectMode) {
-                  e.stopPropagation();
-                  setDraggingId(device.id);
-                }
-              }}
-              onClick={(e) => handleDeviceClick(e, device)}
-            >
-              {(isSelected || isConnectSrc || isEventNode) && (
                 <circle
                   cx={0}
                   cy={0}
-                  r={27}
-                  fill="none"
-                  stroke={isConnectSrc ? 'var(--green)' : isEventNode ? 'var(--amber)' : 'var(--blue)'}
-                  strokeWidth={1.8}
-                  strokeDasharray={isConnectSrc ? '4 3' : undefined}
-                  className={isEventNode ? 'pulse-ring' : undefined}
+                  r={21}
+                  fill="var(--panel)"
+                  stroke={isSelected ? 'var(--blue)' : dept?.color || 'var(--line-mid)'}
+                  strokeOpacity={isSelected ? 1 : 0.45}
+                  strokeWidth={isSelected ? 1.8 : 1}
                 />
-              )}
 
-              <circle
-                cx={0}
-                cy={0}
-                r={21}
-                fill="var(--panel)"
-                stroke={isSelected ? 'var(--blue)' : dept?.color || 'var(--line-mid)'}
-                strokeOpacity={isSelected ? 1 : 0.45}
-                strokeWidth={isSelected ? 1.8 : 1}
-              />
+                <g transform="translate(-18, -18)">
+                  <DeviceIcon type={device.type} size={36} />
+                </g>
 
-              <g transform="translate(-18, -18)">
-                <DeviceIcon type={device.type} size={36} />
-              </g>
-
-              <text
-                x={0}
-                y={33}
-                textAnchor="middle"
-                fontSize="10.5"
-                fontWeight="700"
-                fill="var(--ink-strong)"
-              >
-                {device.name}
-              </text>
-              {primaryIp && (
-                <text x={0} y={44} textAnchor="middle" fontSize="9" fill="var(--muted)">
-                  {device.type === 'router' && device.routerId
-                    ? `RID ${device.routerId}`
-                    : primaryIp}
+                <text
+                  x={0}
+                  y={33}
+                  textAnchor="middle"
+                  fontSize="10.5"
+                  fontWeight="700"
+                  fill="var(--ink-strong)"
+                >
+                  {device.name}
                 </text>
-              )}
-            </g>
-          );
-        })}
+                {primaryIp && (
+                  <text x={0} y={44} textAnchor="middle" fontSize="9" fill="var(--muted)">
+                    {device.type === 'router' && device.routerId
+                      ? `RID ${device.routerId}`
+                      : primaryIp}
+                  </text>
+                )}
+              </g>
+            );
+          })}
 
-        {animDot && (
-          <g transform={`translate(${animDot.x}, ${animDot.y})`} style={{ pointerEvents: 'none' }}>
-            <circle cx={0} cy={0} r={10} fill={animDot.color} fillOpacity={0.28} />
-            <circle cx={0} cy={0} r={5.5} fill={animDot.color} stroke="var(--bg)" strokeWidth={1.5} />
-            <rect
-              x={8}
-              y={-14}
-              width={46}
-              height={16}
-              rx={2}
-              fill="var(--panel)"
-              stroke={animDot.color}
-              strokeWidth={1}
-            />
-            <text x={31} y={-3} textAnchor="middle" fontSize="9" fontWeight="700" fill={animDot.color}>
-              {animDot.label}
-            </text>
-          </g>
-        )}
+          {animDot && (
+            <g transform={`translate(${animDot.x}, ${animDot.y})`} style={{ pointerEvents: 'none' }}>
+              <circle cx={0} cy={0} r={10} fill={animDot.color} fillOpacity={0.28} />
+              <circle cx={0} cy={0} r={5.5} fill={animDot.color} stroke="var(--bg)" strokeWidth={1.5} />
+              <rect
+                x={8}
+                y={-14}
+                width={46}
+                height={16}
+                rx={2}
+                fill="var(--panel)"
+                stroke={animDot.color}
+                strokeWidth={1}
+              />
+              <text x={31} y={-3} textAnchor="middle" fontSize="9" fontWeight="700" fill={animDot.color}>
+                {animDot.label}
+              </text>
+            </g>
+          )}
+        </g>
       </svg>
 
       <div className="canvas-legend">
