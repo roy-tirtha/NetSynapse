@@ -804,21 +804,11 @@ export default function App() {
             connectSourceId={connectSourceId}
             isConnectMode={isConnectMode}
             activeFailedLinkIds={activeFailedLinkIds}
-            events={timelineEvents}
-            activeEventIndex={activeEventIndex}
             activeEvent={activeEvent}
             protocolPacketProgress={protocolPacketProgress}
             activePacket={pendingPacket?.result || lastPacketResult}
             packetProgress={packetProgress}
             spfTreeEdges={spfTreeEdges}
-            isPlaying={isPlaying}
-            playbackSpeed={playbackSpeed}
-            onSelectEvent={(idx) => {
-              setIsPlaying(false);
-              cancelInFlightPacket();
-              setProtocolPacketProgress(0.5);
-              setActiveEventIndex(idx);
-            }}
             onSelectDevice={(id) => {
               if (mode === 'designer' && isConnectMode && !connectSourceId) {
                 setConnectSourceId(id);
