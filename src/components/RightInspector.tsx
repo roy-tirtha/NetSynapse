@@ -1,11 +1,12 @@
 import { ChevronLeft, ChevronRight, Trash2 } from 'lucide-react';
 import { LearningChapter } from '../data/learningChapters';
+import { prefixToMask } from '../engine/ipUtils';
 import {
   Device,
   NetworkLink,
   NetworkTopology,
   PacketTransmissionResult,
-  SimulationSnapshot,
+  ProtocolStateFrame,
 } from '../engine/types';
 import { AppMode } from './TopologyCanvas';
 
@@ -18,7 +19,7 @@ interface RightInspectorProps {
   activeTab: InspectorTab;
   onChangeTab: (tab: InspectorTab) => void;
   topology: NetworkTopology;
-  snapshot: SimulationSnapshot;
+  activeFrame: ProtocolStateFrame | null;
   selectedDevice: Device | null;
   selectedLink: NetworkLink | null;
   activeChapter: LearningChapter;
@@ -41,7 +42,7 @@ export function RightInspector({
   activeTab,
   onChangeTab,
   topology,
-  snapshot,
+  activeFrame,
   selectedDevice,
   selectedLink,
   activeChapter,
@@ -60,7 +61,12 @@ export function RightInspector({
     return (
       <aside className="panel panel-right">
         <div className="panel-header" style={{ justifyContent: 'center', padding: '8px 4px' }}>
-          <button className="icon-btn" onClick={onToggleCollapse} title="Expand inspector" aria-label="Expand right inspector">
+          <button
+            className="icon-btn"
+            onClick={onToggleCollapse}
+            title="Expand inspector"
+            aria-label="Expand right inspector"
+          >
             <ChevronLeft size={15} />
           </button>
         </div>
@@ -77,11 +83,24 @@ export function RightInspector({
     topology.devices.find((d) => d.type === 'router') ||
     null;
 
-  const spfSteps = activeRouter ? snapshot.spfStepsByRouter[activeRouter.id] || [] : [];
+  const spfSteps =
+    activeRouter && activeFrame
+      ? activeFrame.spfStepsByRouter[activeRouter.id] || []
+      : [];
   const safeSpfIdx = Math.min(spfStepIndex, Math.max(0, spfSteps.length - 1));
   const currentSpfStep = spfSteps[safeSpfIdx] || null;
-  const neighbors = activeRouter ? snapshot.neighborsByRouter[activeRouter.id] || [] : [];
-  const routingTable = activeRouter ? snapshot.routingTablesByRouter[activeRouter.id] || [] : [];
+  const neighbors =
+    activeRouter && activeFrame
+      ? activeFrame.neighborsByRouter[activeRouter.id] || []
+      : [];
+  const routerLsdb =
+    activeRouter && activeFrame
+      ? activeFrame.lsdbByRouter[activeRouter.id] || []
+      : [];
+  const routingTable =
+    activeRouter && activeFrame
+      ? activeFrame.routingTablesByRouter[activeRouter.id] || []
+      : [];
 
   return (
     <aside className="panel panel-right">
@@ -93,7 +112,12 @@ export function RightInspector({
               ? `${selectedDevice.name} · ${selectedDevice.type.toUpperCase()}`
               : 'Protocol Inspector'}
         </span>
-        <button className="icon-btn" onClick={onToggleCollapse} title="Collapse inspector" aria-label="Collapse right inspector">
+        <button
+          className="icon-btn"
+          onClick={onToggleCollapse}
+          title="Collapse inspector"
+          aria-label="Collapse right inspector"
+        >
           <ChevronRight size={15} />
         </button>
       </div>
@@ -135,6 +159,7 @@ export function RightInspector({
                     type="number"
                     min={1}
                     max={65535}
+                    aria-label="Link OSPF cost"
                     value={selectedLink.cost}
                     onChange={(e) =>
                       onUpdateLink({
@@ -146,14 +171,22 @@ export function RightInspector({
                   <span className="kv-key">Bandwidth</span>
                   <span>{selectedLink.bandwidthMbps} Mbps</span>
                   <span className="kv-key">Status</span>
-                  <span className={`pill ${!selectedLink.enabled || failedLinkIds.has(selectedLink.id) ? 'err' : 'ok'}`}>
+                  <span
+                    className={`pill ${
+                      !selectedLink.enabled || failedLinkIds.has(selectedLink.id) ? 'err' : 'ok'
+                    }`}
+                  >
                     {!selectedLink.enabled || failedLinkIds.has(selectedLink.id) ? 'DOWN' : 'UP'}
                   </span>
                 </div>
 
                 <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
                   <button
-                    className={!selectedLink.enabled || failedLinkIds.has(selectedLink.id) ? 'primary' : 'danger'}
+                    className={
+                      !selectedLink.enabled || failedLinkIds.has(selectedLink.id)
+                        ? 'primary'
+                        : 'danger'
+                    }
                     style={{ flex: 1 }}
                     onClick={() => onToggleLinkFailure(selectedLink.id)}
                   >
@@ -166,6 +199,7 @@ export function RightInspector({
                       className="danger icon-btn"
                       onClick={() => onDeleteLink(selectedLink.id)}
                       title="Delete Link"
+                      aria-label="Delete Link"
                     >
                       <Trash2 size={14} />
                     </button>
@@ -178,12 +212,14 @@ export function RightInspector({
                 <div className="kv-grid">
                   <span className="kv-key">Name</span>
                   <input
+                    aria-label="Device name"
                     value={selectedDevice.name}
                     disabled={mode !== 'designer'}
                     onChange={(e) => onUpdateDevice({ ...selectedDevice, name: e.target.value })}
                   />
                   <span className="kv-key">Department</span>
                   <select
+                    aria-label="Device department"
                     value={selectedDevice.departmentId}
                     disabled={mode !== 'designer'}
                     onChange={(e) =>
@@ -196,10 +232,25 @@ export function RightInspector({
                       </option>
                     ))}
                   </select>
+                  {(selectedDevice.type === 'pc' || selectedDevice.type === 'server') && (
+                    <>
+                      <span className="kv-key">Gateway</span>
+                      <input
+                        aria-label="Default Gateway"
+                        value={selectedDevice.defaultGateway || ''}
+                        placeholder="e.g. 10.10.1.1"
+                        disabled={mode !== 'designer'}
+                        onChange={(e) =>
+                          onUpdateDevice({ ...selectedDevice, defaultGateway: e.target.value })
+                        }
+                      />
+                    </>
+                  )}
                   {selectedDevice.type === 'router' && (
                     <>
                       <span className="kv-key">Router ID</span>
                       <input
+                        aria-label="Router ID"
                         value={selectedDevice.routerId || ''}
                         disabled={mode !== 'designer'}
                         onChange={(e) =>
@@ -234,7 +285,7 @@ export function RightInspector({
                       border: '1px solid var(--line-soft)',
                       background: 'var(--surface)',
                       display: 'grid',
-                      gridTemplateColumns: '64px minmax(0, 1fr) 48px',
+                      gridTemplateColumns: '56px minmax(0, 1fr) 52px',
                       gap: 4,
                       alignItems: 'center',
                       fontSize: 11,
@@ -242,6 +293,7 @@ export function RightInspector({
                   >
                     <strong style={{ color: 'var(--ink-strong)' }}>{iface.name}</strong>
                     <input
+                      aria-label={`${iface.name} IP`}
                       value={iface.ip}
                       placeholder="No L3 IP"
                       disabled={mode !== 'designer'}
@@ -251,16 +303,37 @@ export function RightInspector({
                         onUpdateDevice({ ...selectedDevice, interfaces: next });
                       }}
                     />
-                    <span style={{ color: 'var(--muted)', textAlign: 'right' }}>
-                      /{iface.prefixLen}
-                    </span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={32}
+                      aria-label={`${iface.name} Prefix`}
+                      value={iface.prefixLen}
+                      disabled={mode !== 'designer'}
+                      onChange={(e) => {
+                        const p = Math.max(0, Math.min(32, Number(e.target.value) || 0));
+                        const next = [...selectedDevice.interfaces];
+                        next[idx] = {
+                          ...iface,
+                          prefixLen: p,
+                          subnetMask: prefixToMask(p),
+                        };
+                        onUpdateDevice({ ...selectedDevice, interfaces: next });
+                      }}
+                    />
                   </div>
                 ))}
 
                 {mode === 'designer' && (
                   <button
                     className="danger"
-                    style={{ marginTop: 6, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6 }}
+                    style={{
+                      marginTop: 6,
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      gap: 6,
+                    }}
                     onClick={() => onDeleteDevice(selectedDevice.id)}
                   >
                     <Trash2 size={13} />
@@ -285,7 +358,15 @@ export function RightInspector({
                 </ul>
               </div>
             ) : (
-              <div style={{ padding: 10, border: '1px solid var(--line-soft)', background: 'var(--surface)', fontSize: 11.5, color: 'var(--muted)' }}>
+              <div
+                style={{
+                  padding: 10,
+                  border: '1px solid var(--line-soft)',
+                  background: 'var(--surface)',
+                  fontSize: 11.5,
+                  color: 'var(--muted)',
+                }}
+              >
                 {mode === 'designer'
                   ? 'Select a device or link on the canvas to edit its properties, or use the Topology Palette on the left to add and connect devices.'
                   : 'Select a device or link on the canvas to inspect its state, or transmit a packet from the Simulation Lab.'}
@@ -294,7 +375,10 @@ export function RightInspector({
 
             {lastPacketResult && lastPacketResult.hops.length > 0 && (
               <>
-                <div className="section-label" style={{ marginTop: 12 }}>Last Packet Hop Trace</div>
+                <div className="section-label" style={{ marginTop: 12 }}>
+                  Last Packet Hop Trace ({lastPacketResult.hopCount} Hops · Metric{' '}
+                  {lastPacketResult.totalCost})
+                </div>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
                   {lastPacketResult.hops.map((h, i) => (
                     <div
@@ -309,7 +393,7 @@ export function RightInspector({
                       <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                         <strong>{h.deviceName}</strong>
                         <span style={{ color: h.action === 'Drop' ? 'var(--red)' : 'var(--green)' }}>
-                          {h.action} (Cost {h.costAccumulated})
+                          {h.action} · Hop {h.hopCount} (Metric {h.costAccumulated})
                         </span>
                       </div>
                       <div style={{ color: 'var(--muted)', fontSize: 10.5 }}>{h.note}</div>
@@ -328,7 +412,9 @@ export function RightInspector({
             </div>
             {neighbors.length === 0 ? (
               <p style={{ color: 'var(--muted)', fontSize: 11.5 }}>
-                No active OSPF neighbors for this router.
+                {activeRouter?.ospfEnabled === false
+                  ? `OSPF is disabled on ${activeRouter.name}.`
+                  : 'No active OSPF neighbors at this simulation step.'}
               </p>
             ) : (
               <table className="data-table">
@@ -344,11 +430,25 @@ export function RightInspector({
                 <tbody>
                   {neighbors.map((n) => (
                     <tr key={n.linkId}>
-                      <td><strong>{n.deviceName}</strong></td>
+                      <td>
+                        <strong>{n.deviceName}</strong>
+                      </td>
                       <td>{n.routerId}</td>
                       <td>{n.interfaceName}</td>
                       <td>{n.cost}</td>
-                      <td><span className="pill ok">{n.state}</span></td>
+                      <td>
+                        <span
+                          className={`pill ${
+                            n.state === 'Full'
+                              ? 'ok'
+                              : n.state === 'Down'
+                                ? 'err'
+                                : 'warn'
+                          }`}
+                        >
+                          {n.state}
+                        </span>
+                      </td>
                     </tr>
                   ))}
                 </tbody>
@@ -359,36 +459,44 @@ export function RightInspector({
 
         {activeTab === 'lsdb' && (
           <>
-            <div className="section-label">Area 0.0.0.0 LSDB ({snapshot.lsdb.length} Router-LSAs)</div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-              {snapshot.lsdb.map((lsa) => (
-                <div
-                  key={lsa.lsaId}
-                  style={{
-                    padding: 8,
-                    border: '1px solid var(--line-mid)',
-                    background: 'var(--surface)',
-                    fontSize: 11,
-                  }}
-                >
-                  <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
-                    <strong style={{ color: 'var(--ink-strong)' }}>
-                      LSA {lsa.advertisingDeviceName} ({lsa.lsaId})
-                    </strong>
-                    <span style={{ color: 'var(--muted)' }}>
-                      0x{lsa.sequenceNumber.toString(16)}
-                    </span>
-                  </div>
-                  <div style={{ color: 'var(--muted)', marginBottom: 3 }}>
-                    P2P Links:{' '}
-                    {lsa.links.map((l) => `${l.targetDeviceName}(${l.cost})`).join(', ') || 'None'}
-                  </div>
-                  <div style={{ color: 'var(--green)' }}>
-                    Stub LANs: {lsa.stubSubnets.map((s) => s.subnet).join(', ') || 'None'}
-                  </div>
-                </div>
-              ))}
+            <div className="section-label">
+              {activeRouter?.name || 'Router'} LSDB ({routerLsdb.length} Router-LSAs)
             </div>
+            {routerLsdb.length === 0 ? (
+              <p style={{ color: 'var(--muted)', fontSize: 11.5 }}>
+                No Router-LSAs in this router&apos;s LSDB at the current step.
+              </p>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                {routerLsdb.map((lsa) => (
+                  <div
+                    key={lsa.lsaId}
+                    style={{
+                      padding: 8,
+                      border: '1px solid var(--line-mid)',
+                      background: 'var(--surface)',
+                      fontSize: 11,
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
+                      <strong style={{ color: 'var(--ink-strong)' }}>
+                        LSA {lsa.advertisingDeviceName} ({lsa.lsaId})
+                      </strong>
+                      <span style={{ color: 'var(--muted)' }}>
+                        0x{lsa.sequenceNumber.toString(16)}
+                      </span>
+                    </div>
+                    <div style={{ color: 'var(--muted)', marginBottom: 3 }}>
+                      P2P Links:{' '}
+                      {lsa.links.map((l) => `${l.targetDeviceName}(${l.cost})`).join(', ') || 'None'}
+                    </div>
+                    <div style={{ color: 'var(--green)' }}>
+                      Stub LANs: {lsa.stubSubnets.map((s) => s.subnet).join(', ') || 'None'}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
           </>
         )}
 
@@ -398,10 +506,20 @@ export function RightInspector({
               Dijkstra SPF Tree · Root {activeRouter?.name || '-'}
             </div>
             {spfSteps.length === 0 ? (
-              <p style={{ color: 'var(--muted)' }}>No SPF steps available.</p>
+              <p style={{ color: 'var(--muted)', fontSize: 11.5 }}>
+                SPF has not yet executed on {activeRouter?.name || 'this router'} at the current simulation step. Advance playback or click Step to reach SPF calculation.
+              </p>
             ) : (
               <>
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, marginBottom: 8 }}>
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 6,
+                    marginBottom: 8,
+                  }}
+                >
                   <button
                     disabled={safeSpfIdx <= 0}
                     onClick={() => onChangeSpfStep(Math.max(0, safeSpfIdx - 1))}
@@ -422,7 +540,14 @@ export function RightInspector({
 
                 {currentSpfStep && (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                    <div style={{ padding: 8, background: 'var(--surface)', border: '1px solid var(--blue)', fontSize: 11.5 }}>
+                    <div
+                      style={{
+                        padding: 8,
+                        background: 'var(--surface)',
+                        border: '1px solid var(--blue)',
+                        fontSize: 11.5,
+                      }}
+                    >
                       {currentSpfStep.description}
                     </div>
                     <div className="section-label">Tentative Candidate List</div>
@@ -435,7 +560,7 @@ export function RightInspector({
                         <thead>
                           <tr>
                             <th>Router</th>
-                            <th>Cost</th>
+                            <th>Metric</th>
                             <th>Next Hop</th>
                           </tr>
                         </thead>
@@ -445,7 +570,8 @@ export function RightInspector({
                               <td>{c.deviceName}</td>
                               <td>{c.cost}</td>
                               <td>
-                                {topology.devices.find((d) => d.id === c.nextHopDeviceId)?.name || 'Direct'}
+                                {topology.devices.find((d) => d.id === c.nextHopDeviceId)?.name ||
+                                  'Direct'}
                               </td>
                             </tr>
                           ))}
@@ -465,7 +591,9 @@ export function RightInspector({
               Routing Table · {activeRouter?.name || '-'} ({routingTable.length} routes)
             </div>
             {routingTable.length === 0 ? (
-              <p style={{ color: 'var(--muted)' }}>No routes installed.</p>
+              <p style={{ color: 'var(--muted)', fontSize: 11.5 }}>
+                No routes installed on {activeRouter?.name || 'this router'} at this step.
+              </p>
             ) : (
               <table className="data-table">
                 <thead>
@@ -473,7 +601,7 @@ export function RightInspector({
                     <th>Subnet</th>
                     <th>Next Hop</th>
                     <th>Iface</th>
-                    <th>Cost</th>
+                    <th>Metric</th>
                     <th>Proto</th>
                   </tr>
                 </thead>
@@ -482,11 +610,15 @@ export function RightInspector({
                     <tr key={`${r.destinationSubnet}-${idx}`}>
                       <td>
                         <strong>{r.destinationSubnet}</strong>
-                        <div style={{ fontSize: 9.5, color: 'var(--muted)' }}>{r.destinationName}</div>
+                        <div style={{ fontSize: 9.5, color: 'var(--muted)' }}>
+                          {r.destinationName}
+                        </div>
                       </td>
                       <td>{r.nextHopDeviceName}</td>
                       <td>{r.outInterface}</td>
-                      <td><strong>{r.cost}</strong></td>
+                      <td>
+                        <strong>{r.cost}</strong>
+                      </td>
                       <td>
                         <span
                           className={`pill ${r.protocol === 'OSPF' ? 'ok' : ''}`}

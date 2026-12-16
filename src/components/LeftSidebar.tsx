@@ -27,6 +27,7 @@ interface LeftSidebarProps {
   collapsed: boolean;
   onToggleCollapse: () => void;
   topology: NetworkTopology;
+  isEnterpriseTemplate: boolean;
   validationIssues: ValidationIssue[];
   // Mode A: Learning
   activeChapterIndex: number;
@@ -57,6 +58,7 @@ export function LeftSidebar({
   collapsed,
   onToggleCollapse,
   topology,
+  isEnterpriseTemplate,
   validationIssues,
   activeChapterIndex,
   onSelectChapter,
@@ -85,7 +87,12 @@ export function LeftSidebar({
     return (
       <aside className="panel panel-left">
         <div className="panel-header" style={{ justifyContent: 'center', padding: '8px 4px' }}>
-          <button className="icon-btn" onClick={onToggleCollapse} title="Expand sidebar" aria-label="Expand left sidebar">
+          <button
+            className="icon-btn"
+            onClick={onToggleCollapse}
+            title="Expand sidebar"
+            aria-label="Expand left sidebar"
+          >
             <ChevronRight size={15} />
           </button>
         </div>
@@ -98,12 +105,16 @@ export function LeftSidebar({
 
   const activeChapter = LEARNING_CHAPTERS[activeChapterIndex] || LEARNING_CHAPTERS[0];
   const routers = topology.devices.filter((d) => d.type === 'router');
-  const endpoints = topology.devices.filter((d) => d.type === 'pc' || d.type === 'server' || d.type === 'router');
+  const endpoints = topology.devices.filter(
+    (d) => d.type === 'pc' || d.type === 'server' || d.type === 'router'
+  );
   const routerLinks = topology.links.filter((l) => {
     const s = topology.devices.find((d) => d.id === l.sourceDeviceId);
     const t = topology.devices.find((d) => d.id === l.targetDeviceId);
     return s?.type === 'router' && t?.type === 'router';
   });
+  const blockingErrors = validationIssues.filter((i) => i.blocking);
+  const canTransmit = endpoints.length >= 2 && Boolean(packetSrcId) && Boolean(packetDstId);
 
   return (
     <aside className="panel panel-left">
@@ -115,7 +126,12 @@ export function LeftSidebar({
               ? 'Topology Palette'
               : 'Simulation Lab'}
         </span>
-        <button className="icon-btn" onClick={onToggleCollapse} title="Collapse sidebar" aria-label="Collapse left sidebar">
+        <button
+          className="icon-btn"
+          onClick={onToggleCollapse}
+          title="Collapse sidebar"
+          aria-label="Collapse left sidebar"
+        >
           <ChevronLeft size={15} />
         </button>
       </div>
@@ -138,17 +154,45 @@ export function LeftSidebar({
               </button>
             ))}
 
-            <div className="section-label" style={{ marginTop: 14 }}>Active Chapter Action</div>
-            <div style={{ padding: 10, border: '1px solid var(--line-mid)', background: 'var(--surface)', borderRadius: 'var(--radius)' }}>
+            <div className="section-label" style={{ marginTop: 14 }}>
+              Active Chapter Action
+            </div>
+            <div
+              style={{
+                padding: 10,
+                border: '1px solid var(--line-mid)',
+                background: 'var(--surface)',
+                borderRadius: 'var(--radius)',
+              }}
+            >
               <div style={{ fontWeight: 700, color: 'var(--ink-strong)', marginBottom: 4 }}>
                 {activeChapter.number}. {activeChapter.title}
               </div>
               <p style={{ margin: '0 0 8px', fontSize: 11.5, color: 'var(--ink)' }}>
                 {activeChapter.summary}
               </p>
+              {!isEnterpriseTemplate && activeChapter.actionKind !== 'reset-enterprise' && (
+                <div
+                  style={{
+                    marginBottom: 8,
+                    padding: '5px 7px',
+                    border: '1px solid var(--amber)',
+                    background: 'var(--amber-soft)',
+                    fontSize: 10.5,
+                  }}
+                >
+                  Custom topology active. This action adapts to your active devices where possible, or use Chapter 1 to load the Enterprise scenario.
+                </div>
+              )}
               <button
                 className="primary"
-                style={{ width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6 }}
+                style={{
+                  width: '100%',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 6,
+                }}
                 onClick={() => onRunChapterAction(activeChapter)}
               >
                 <Play size={13} />
@@ -184,14 +228,22 @@ export function LeftSidebar({
             <div className="section-label">Link Tool</div>
             <button
               className={isConnectMode ? 'primary' : ''}
-              style={{ width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6 }}
+              style={{
+                width: '100%',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: 6,
+              }}
               onClick={onToggleConnectMode}
             >
               <Link2 size={14} />
               {isConnectMode ? 'Connecting Devices (Click to Cancel)' : 'Connect Two Devices'}
             </button>
 
-            <div className="section-label">Departments ({topology.departments.length})</div>
+            <div className="section-label">
+              Dept. Tags (Metadata · {topology.departments.length})
+            </div>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginBottom: 8 }}>
               {topology.departments.map((d) => (
                 <div
@@ -262,7 +314,8 @@ export function LeftSidebar({
                     style={{
                       padding: '6px 8px',
                       border: `1px solid ${iss.severity === 'error' ? 'var(--red)' : 'var(--amber)'}`,
-                      background: iss.severity === 'error' ? 'var(--red-soft)' : 'var(--amber-soft)',
+                      background:
+                        iss.severity === 'error' ? 'var(--red-soft)' : 'var(--amber-soft)',
                       fontSize: 11,
                       display: 'flex',
                       gap: 6,
@@ -283,35 +336,77 @@ export function LeftSidebar({
             <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
               <label style={{ fontSize: 10.5, color: 'var(--muted)' }}>
                 Source Device
-                <select value={packetSrcId} onChange={(e) => onChangePacketSrc(e.target.value)}>
-                  {endpoints.map((d) => (
-                    <option key={d.id} value={d.id}>
-                      {d.name} ({d.interfaces.find((i) => i.ip)?.ip || d.routerId})
-                    </option>
-                  ))}
+                <select
+                  value={packetSrcId}
+                  disabled={endpoints.length === 0}
+                  onChange={(e) => onChangePacketSrc(e.target.value)}
+                >
+                  {endpoints.length === 0 ? (
+                    <option value="">No endpoints</option>
+                  ) : (
+                    endpoints.map((d) => (
+                      <option key={d.id} value={d.id}>
+                        {d.name} ({d.interfaces.find((i) => i.ip)?.ip || d.routerId || 'No IP'})
+                      </option>
+                    ))
+                  )}
                 </select>
               </label>
 
               <label style={{ fontSize: 10.5, color: 'var(--muted)' }}>
                 Destination Device
-                <select value={packetDstId} onChange={(e) => onChangePacketDst(e.target.value)}>
-                  {endpoints.map((d) => (
-                    <option key={d.id} value={d.id}>
-                      {d.name} ({d.interfaces.find((i) => i.ip)?.ip || d.routerId})
-                    </option>
-                  ))}
+                <select
+                  value={packetDstId}
+                  disabled={endpoints.length === 0}
+                  onChange={(e) => onChangePacketDst(e.target.value)}
+                >
+                  {endpoints.length === 0 ? (
+                    <option value="">No endpoints</option>
+                  ) : (
+                    endpoints.map((d) => (
+                      <option key={d.id} value={d.id}>
+                        {d.name} ({d.interfaces.find((i) => i.ip)?.ip || d.routerId || 'No IP'})
+                      </option>
+                    ))
+                  )}
                 </select>
               </label>
 
               <button
                 className="primary"
-                style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6 }}
+                disabled={!canTransmit}
+                title={
+                  !canTransmit
+                    ? 'Add at least two endpoints with valid IPv4 addresses to transmit packets.'
+                    : 'Transmit simulated packet'
+                }
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 6,
+                }}
                 onClick={onTransmitPacket}
               >
                 <Send size={13} />
                 Transmit Simulated Packet
               </button>
             </div>
+
+            {blockingErrors.length > 0 && (
+              <div
+                style={{
+                  marginTop: 8,
+                  padding: 7,
+                  border: '1px solid var(--red)',
+                  background: 'var(--red-soft)',
+                  fontSize: 10.5,
+                }}
+              >
+                <strong>{blockingErrors.length} Blocking Config Error(s):</strong>{' '}
+                {blockingErrors[0].message}
+              </div>
+            )}
 
             {lastPacketResult && (
               <div
@@ -323,51 +418,70 @@ export function LeftSidebar({
                   fontSize: 11,
                 }}
               >
-                <strong>{lastPacketResult.delivered ? 'DELIVERED' : 'UNREACHABLE'}</strong>
+                <strong>{lastPacketResult.delivered ? 'DELIVERED' : 'DROPPED / UNREACHABLE'}</strong>
                 <div style={{ marginTop: 3 }}>{lastPacketResult.reason}</div>
               </div>
             )}
 
             <div className="section-label">SPF Root Router</div>
-            <select value={spfRootRouterId} onChange={(e) => onChangeSpfRootRouter(e.target.value)}>
-              {routers.map((r) => (
-                <option key={r.id} value={r.id}>
-                  {r.name} (RID {r.routerId})
-                </option>
-              ))}
+            <select
+              value={spfRootRouterId}
+              disabled={routers.length === 0}
+              onChange={(e) => onChangeSpfRootRouter(e.target.value)}
+            >
+              {routers.length === 0 ? (
+                <option value="">No routers in topology</option>
+              ) : (
+                routers.map((r) => (
+                  <option key={r.id} value={r.id}>
+                    {r.name} (RID {r.routerId || 'Unset'})
+                  </option>
+                ))
+              )}
             </select>
 
             <div className="section-label">Backbone Link Failure Lab</div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-              {routerLinks.map((link) => {
-                const s = topology.devices.find((d) => d.id === link.sourceDeviceId);
-                const t = topology.devices.find((d) => d.id === link.targetDeviceId);
-                const isFailed = !link.enabled || failedLinkIds.has(link.id);
-                return (
-                  <button
-                    key={link.id}
-                    onClick={() => onToggleLinkFailure(link.id)}
-                    style={{
-                      display: 'flex',
-                      justifyContent: 'space-between',
-                      alignItems: 'center',
-                      padding: '6px 8px',
-                      fontSize: 11,
-                      borderColor: isFailed ? 'var(--red)' : 'var(--line-mid)',
-                      background: isFailed ? 'var(--red-soft)' : 'var(--surface)',
-                    }}
-                  >
-                    <span style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
-                      <ShieldAlert size={12} color={isFailed ? 'var(--red)' : 'var(--green)'} />
-                      {s?.name} ↔ {t?.name}
-                    </span>
-                    <span style={{ color: isFailed ? 'var(--red)' : 'var(--muted)', fontWeight: 700 }}>
-                      {isFailed ? 'DOWN' : `C:${link.cost}`}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
+            {routerLinks.length === 0 ? (
+              <p style={{ fontSize: 11, color: 'var(--muted)' }}>
+                No router-to-router backbone links in topology.
+              </p>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                {routerLinks.map((link) => {
+                  const s = topology.devices.find((d) => d.id === link.sourceDeviceId);
+                  const t = topology.devices.find((d) => d.id === link.targetDeviceId);
+                  const isFailed = !link.enabled || failedLinkIds.has(link.id);
+                  return (
+                    <button
+                      key={link.id}
+                      onClick={() => onToggleLinkFailure(link.id)}
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        padding: '6px 8px',
+                        fontSize: 11,
+                        borderColor: isFailed ? 'var(--red)' : 'var(--line-mid)',
+                        background: isFailed ? 'var(--red-soft)' : 'var(--surface)',
+                      }}
+                    >
+                      <span style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                        <ShieldAlert size={12} color={isFailed ? 'var(--red)' : 'var(--green)'} />
+                        {s?.name} ↔ {t?.name}
+                      </span>
+                      <span
+                        style={{
+                          color: isFailed ? 'var(--red)' : 'var(--muted)',
+                          fontWeight: 700,
+                        }}
+                      >
+                        {isFailed ? 'DOWN' : `C:${link.cost}`}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </>
         )}
       </div>

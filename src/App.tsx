@@ -17,21 +17,28 @@ import { AppMode, TopologyCanvas } from './components/TopologyCanvas';
 import { LEARNING_CHAPTERS, LearningChapter } from './data/learningChapters';
 import { createEnterpriseTopology } from './engine/enterpriseTemplate';
 import {
+  appendTopologyChangeFrames,
   computeSimulationSnapshot,
   simulatePacketTransmission,
+  validateTopology,
 } from './engine/ospfEngine';
 import {
-  Device,
+  addDeviceToTopology,
+  connectDevicesInTopology,
+  deleteDeviceFromTopology,
+  deleteLinkFromTopology,
+  repairSelections,
+} from './engine/topologyOps';
+import {
   DeviceType,
-  NetworkLink,
   NetworkTopology,
   PacketTransmissionResult,
+  ProtocolStateFrame,
   SimulationEvent,
 } from './engine/types';
 
 const STORAGE_KEY = 'netsynapse:topology:v1';
 const THEME_KEY = 'netsynapse:theme:v1';
-
 const DEPT_COLORS = ['#2563eb', '#0d9488', '#d97706', '#7c3aed', '#db2777', '#059669'];
 
 export default function App() {
@@ -67,95 +74,161 @@ export default function App() {
   const [isConnectMode, setIsConnectMode] = useState(false);
   const [connectSourceId, setConnectSourceId] = useState<string | null>(null);
 
-  // Mode C: Live Simulation
+  // Mode C: Authoritative Timeline & Simulation State
   const [failedLinkIds, setFailedLinkIds] = useState<Set<string>>(new Set());
-  const [extraEvents, setExtraEvents] = useState<SimulationEvent[]>([]);
+  const [timelineEvents, setTimelineEvents] = useState<SimulationEvent[]>([]);
+  const [timelineFrames, setTimelineFrames] = useState<ProtocolStateFrame[]>([]);
+  const [lsaSeqCounter, setLsaSeqCounter] = useState<number>(0x80000002);
+
   const [spfRootRouterId, setSpfRootRouterId] = useState<string>('r-hr');
   const [spfStepIndex, setSpfStepIndex] = useState<number>(0);
   const [packetSrcId, setPacketSrcId] = useState<string>('pc-hr');
   const [packetDstId, setPacketDstId] = useState<string>('srv-fin');
+  const [pendingPacket, setPendingPacket] = useState<PacketTransmissionResult | null>(null);
   const [lastPacketResult, setLastPacketResult] = useState<PacketTransmissionResult | null>(null);
   const [packetProgress, setPacketProgress] = useState<number>(0);
 
-  // Playback
+  // Coordinated Playback Clock
   const [activeEventIndex, setActiveEventIndex] = useState<number>(0);
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
   const [playbackSpeed, setPlaybackSpeed] = useState<number>(1);
+  const [protocolPacketProgress, setProtocolPacketProgress] = useState<number>(0.5);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
-  const packetFrame = useRef<number | null>(null);
+
+  const rafRef = useRef<number | null>(null);
+  const lastFrameTimeRef = useRef<number | null>(null);
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
     localStorage.setItem(THEME_KEY, theme);
   }, [theme]);
 
-  const snapshot = useMemo(
-    () => computeSimulationSnapshot(topology, failedLinkIds),
-    [topology, failedLinkIds]
-  );
+  const validationIssues = useMemo(() => validateTopology(topology), [topology]);
 
-  const allEvents = useMemo(
-    () =>
-      [...snapshot.events, ...extraEvents].map((ev, idx) => ({
-        ...ev,
-        step: idx + 1,
-      })),
-    [snapshot.events, extraEvents]
-  );
+  // Rebuild base simulation timeline when topology structure/config changes
+  const applyNewTopology = (nextTopo: NetworkTopology, jumpToConverged = true) => {
+    setTopology(nextTopo);
+    const repaired = repairSelections(
+      nextTopo,
+      selectedDeviceId,
+      selectedLinkId,
+      packetSrcId,
+      packetDstId,
+      spfRootRouterId
+    );
+    setSelectedDeviceId(repaired.selectedDeviceId);
+    setSelectedLinkId(repaired.selectedLinkId);
+    setPacketSrcId(repaired.packetSrcId);
+    setPacketDstId(repaired.packetDstId);
+    setSpfRootRouterId(repaired.spfRootRouterId);
+    setPendingPacket(null);
+    setLastPacketResult(null);
+    setPacketProgress(0);
+    setIsPlaying(false);
 
-  const activeEvent = allEvents[activeEventIndex] || null;
-
-  // Auto-advance playback timer
-  useEffect(() => {
-    if (!isPlaying || allEvents.length === 0) return;
-    const intervalMs = Math.max(250, Math.round(900 / playbackSpeed));
-    const timer = window.setInterval(() => {
-      setActiveEventIndex((prev) => {
-        if (prev >= allEvents.length - 1) {
-          setIsPlaying(false);
-          return prev;
-        }
-        return prev + 1;
-      });
-    }, intervalMs);
-    return () => window.clearInterval(timer);
-  }, [isPlaying, playbackSpeed, allEvents.length]);
-
-  // Animate packet dot when a packet is transmitted
-  const triggerPacketAnimation = (result: PacketTransmissionResult) => {
-    if (packetFrame.current !== null) cancelAnimationFrame(packetFrame.current);
-    setLastPacketResult(result);
-    setPacketProgress(result.pathLinkIds.length ? 0.01 : 0);
-    const start = performance.now();
-    const duration = 1800 / playbackSpeed;
-    const frame = (now: number) => {
-      const p = Math.min(1, (now - start) / duration);
-      setPacketProgress(p);
-      if (p < 1) {
-        packetFrame.current = requestAnimationFrame(frame);
-      } else {
-        packetFrame.current = null;
-        setPacketProgress(0);
-      }
-    };
-    if (result.pathLinkIds.length) packetFrame.current = requestAnimationFrame(frame);
+    const freshFailed = new Set<string>();
+    setFailedLinkIds(freshFailed);
+    const snap = computeSimulationSnapshot(nextTopo, freshFailed);
+    setTimelineEvents(snap.events);
+    setTimelineFrames(snap.frames);
+    setActiveEventIndex(
+      jumpToConverged ? Math.max(0, snap.frames.length - 1) : 0
+    );
+    setProtocolPacketProgress(0.5);
   };
 
-  useEffect(() => () => {
-    if (packetFrame.current !== null) cancelAnimationFrame(packetFrame.current);
+  // Initialize timeline on mount
+  useEffect(() => {
+    const snap = computeSimulationSnapshot(topology, failedLinkIds);
+    setTimelineEvents(snap.events);
+    setTimelineFrames(snap.frames);
+    setActiveEventIndex(Math.max(0, snap.frames.length - 1));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const handleTransmitPacket = (srcOverride?: string, dstOverride?: string) => {
+  // Single coordinated requestAnimationFrame clock for protocol playback & packet movement
+  useEffect(() => {
+    if (!isPlaying && !pendingPacket) {
+      lastFrameTimeRef.current = null;
+      return;
+    }
+
+    const tick = (now: number) => {
+      if (lastFrameTimeRef.current === null) {
+        lastFrameTimeRef.current = now;
+      }
+      const dt = now - lastFrameTimeRef.current;
+      lastFrameTimeRef.current = now;
+
+      if (pendingPacket && isPlaying) {
+        const duration = 1600 / playbackSpeed;
+        setPacketProgress((prev) => {
+          const next = prev + dt / duration;
+          if (next >= 1) {
+            setLastPacketResult(pendingPacket);
+            setPendingPacket(null);
+            setIsPlaying(false);
+            return 0;
+          }
+          return next;
+        });
+      } else if (isPlaying && timelineEvents.length > 0 && !pendingPacket) {
+        const stepDuration = 850 / playbackSpeed;
+        setProtocolPacketProgress((prev) => {
+          const next = prev + dt / stepDuration;
+          if (next >= 1) {
+            setActiveEventIndex((idx) => {
+              if (idx >= timelineEvents.length - 1) {
+                setIsPlaying(false);
+                return idx;
+              }
+              return idx + 1;
+            });
+            return 0;
+          }
+          return next;
+        });
+      }
+
+      rafRef.current = requestAnimationFrame(tick);
+    };
+
+    rafRef.current = requestAnimationFrame(tick);
+    return () => {
+      if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
+      lastFrameTimeRef.current = null;
+    };
+  }, [isPlaying, pendingPacket, playbackSpeed, timelineEvents.length]);
+
+  const activeFrame: ProtocolStateFrame | null =
+    timelineFrames[activeEventIndex] || timelineFrames[timelineFrames.length - 1] || null;
+  const activeEvent: SimulationEvent | null = timelineEvents[activeEventIndex] || null;
+
+  const handleTransmitPacket = (
+    srcOverride?: string,
+    dstOverride?: string,
+    frameOverride?: ProtocolStateFrame,
+    failedOverride?: Set<string>
+  ) => {
+    const frameToUse = frameOverride || activeFrame;
+    if (!frameToUse) return;
     const src = srcOverride || packetSrcId;
     const dst = dstOverride || packetDstId;
-    const result = simulatePacketTransmission(topology, snapshot, src, dst, failedLinkIds);
-    triggerPacketAnimation(result);
-    setInspectorTab('overview');
+    const failedSet = failedOverride || failedLinkIds;
+
+    const result = simulatePacketTransmission(
+      topology,
+      frameToUse,
+      src,
+      dst,
+      failedSet,
+      validationIssues
+    );
 
     const newEv: SimulationEvent = {
       id: `ev-pkt-${Date.now()}`,
-      step: allEvents.length + 1,
-      timestampMs: (allEvents[allEvents.length - 1]?.timestampMs || 0) + 150,
+      step: timelineEvents.length + 1,
+      timestampMs: (timelineEvents[timelineEvents.length - 1]?.timestampMs || 0) + 150,
       phase: 'Data',
       packetType: 'ICMP/Data',
       sourceDeviceId: src,
@@ -163,140 +236,145 @@ export default function App() {
       title: result.delivered ? 'Packet Delivered' : 'Packet Dropped',
       detail: result.reason,
     };
-    setExtraEvents((prev) => [...prev, newEv]);
-    setActiveEventIndex(allEvents.length);
+
+    const nextEvents = [...timelineEvents, newEv];
+    const nextFrames = [...timelineFrames, { ...frameToUse, stepIndex: timelineFrames.length }];
+    setTimelineEvents(nextEvents);
+    setTimelineFrames(nextFrames);
+    setActiveEventIndex(nextEvents.length - 1);
+
+    setLastPacketResult(null);
+    setPendingPacket(result);
+    setPacketProgress(0.01);
+    setIsPlaying(true);
+    setInspectorTab('overview');
   };
 
   const handleToggleLinkFailure = (linkId: string) => {
     const link = topology.links.find((l) => l.id === linkId);
     if (!link) return;
-    const s = topology.devices.find((d) => d.id === link.sourceDeviceId)?.name || link.sourceDeviceId;
-    const t = topology.devices.find((d) => d.id === link.targetDeviceId)?.name || link.targetDeviceId;
 
-    const next = new Set(failedLinkIds);
-    const becomingDown = !next.has(linkId);
-    if (becomingDown) next.add(linkId);
-    else next.delete(linkId);
-    setFailedLinkIds(next);
+    const nextFailed = new Set(failedLinkIds);
+    const becomingDown = !nextFailed.has(linkId);
+    if (becomingDown) nextFailed.add(linkId);
+    else nextFailed.delete(linkId);
+    setFailedLinkIds(nextFailed);
+    setPendingPacket(null);
+    setLastPacketResult(null);
+    setPacketProgress(0);
+    setIsPlaying(false);
 
-    const newEv: SimulationEvent = {
-      id: `ev-fail-${Date.now()}`,
-      step: allEvents.length + 1,
-      timestampMs: (allEvents[allEvents.length - 1]?.timestampMs || 0) + 120,
-      phase: becomingDown ? 'Failure' : 'Recovery',
-      sourceDeviceId: link.sourceDeviceId,
-      targetDeviceId: link.targetDeviceId,
-      linkId: link.id,
-      title: becomingDown ? `Link Down: ${s} ↔ ${t}` : `Link Restored: ${s} ↔ ${t}`,
-      detail: becomingDown
-        ? `Link ${s} ↔ ${t} failed. OSPF floods updated LSAs and recomputes SPF.`
-        : `Link ${s} ↔ ${t} restored. OSPF re-establishes adjacency and reconverges.`,
-    };
-    setExtraEvents((prev) => [...prev, newEv]);
-    setActiveEventIndex(allEvents.length);
+    const updated = appendTopologyChangeFrames(
+      topology,
+      timelineEvents,
+      timelineFrames,
+      linkId,
+      nextFailed,
+      becomingDown,
+      lsaSeqCounter
+    );
+    setLsaSeqCounter((s) => s + 1);
+    setTimelineEvents(updated.events);
+    setTimelineFrames(updated.frames);
+    setActiveEventIndex(updated.events.length - 1);
   };
 
   const handleRunChapterAction = (chapter: LearningChapter) => {
-    if (chapter.focusDeviceId) {
-      setSelectedDeviceId(chapter.focusDeviceId);
+    const routers = topology.devices.filter((d) => d.type === 'router');
+    const endpoints = topology.devices.filter((d) => d.type === 'pc' || d.type === 'server');
+    const backboneLinks = topology.links.filter((l) => {
+      const s = topology.devices.find((d) => d.id === l.sourceDeviceId);
+      const t = topology.devices.find((d) => d.id === l.targetDeviceId);
+      return s?.type === 'router' && t?.type === 'router';
+    });
+
+    const targetRouterId =
+      chapter.focusDeviceId && topology.devices.some((d) => d.id === chapter.focusDeviceId)
+        ? chapter.focusDeviceId
+        : routers[0]?.id || null;
+
+    if (targetRouterId) {
+      setSelectedDeviceId(targetRouterId);
       setSelectedLinkId(null);
-      setSpfRootRouterId(chapter.focusDeviceId);
+      setSpfRootRouterId(targetRouterId);
     }
     setInspectorTab(chapter.inspectorTab);
 
     switch (chapter.actionKind) {
       case 'reset-enterprise':
-        setTopology(createEnterpriseTopology());
-        setFailedLinkIds(new Set());
-        setExtraEvents([]);
-        setLastPacketResult(null);
+        applyNewTopology(createEnterpriseTopology(), true);
         break;
       case 'focus-lan':
-        setSelectedDeviceId('r-it');
+        if (targetRouterId) setSelectedDeviceId(targetRouterId);
         break;
-      case 'play-hello':
-        setActiveEventIndex(0);
+      case 'play-hello': {
+        const helloIdx = timelineEvents.findIndex((e) => e.phase === 'Discovery');
+        setActiveEventIndex(helloIdx >= 0 ? helloIdx : 0);
+        setProtocolPacketProgress(0);
         setIsPlaying(true);
         break;
-      case 'play-sync':
-        setActiveEventIndex(Math.min(6, allEvents.length - 1));
+      }
+      case 'play-sync': {
+        const fullIdx = timelineEvents.findIndex(
+          (e) => e.phase === 'DatabaseSync' && e.packetType === 'LSAck'
+        );
+        setActiveEventIndex(fullIdx >= 0 ? fullIdx : Math.max(0, timelineEvents.length - 1));
+        setIsPlaying(false);
         break;
-      case 'show-lsdb':
+      }
+      case 'show-lsdb': {
+        const lsdbIdx = timelineEvents.findIndex((e) => e.phase === 'SPF');
+        setActiveEventIndex(lsdbIdx >= 0 ? lsdbIdx : Math.max(0, timelineEvents.length - 1));
         setInspectorTab('lsdb');
         break;
-      case 'run-spf':
+      }
+      case 'run-spf': {
+        const spfIdx = timelineEvents.findIndex((e) => e.phase === 'SPF');
+        setActiveEventIndex(spfIdx >= 0 ? spfIdx : Math.max(0, timelineEvents.length - 1));
         setInspectorTab('spf');
         setSpfStepIndex(0);
         break;
-      case 'show-routing':
+      }
+      case 'show-routing': {
+        setActiveEventIndex(Math.max(0, timelineEvents.length - 1));
         setInspectorTab('routing');
         break;
-      case 'send-hr-fin':
-        setFailedLinkIds(new Set());
-        handleTransmitPacket('pc-hr', 'srv-fin');
-        break;
-      case 'fail-it-fin':
-        if (!failedLinkIds.has('l-it-fin')) {
-          handleToggleLinkFailure('l-it-fin');
+      }
+      case 'send-hr-fin': {
+        const src =
+          topology.devices.find((d) => d.id === 'pc-hr')?.id || endpoints[0]?.id || packetSrcId;
+        const dst =
+          topology.devices.find((d) => d.id === 'srv-fin')?.id ||
+          endpoints[1]?.id ||
+          packetDstId;
+        const convergedIdx = Math.max(0, timelineFrames.length - 1);
+        setActiveEventIndex(convergedIdx);
+        if (src && dst) {
+          handleTransmitPacket(src, dst, timelineFrames[convergedIdx]);
         }
-        setTimeout(() => {
-          const freshSnap = computeSimulationSnapshot(
-            topology,
-            new Set([...failedLinkIds, 'l-it-fin'])
-          );
-          const res = simulatePacketTransmission(
-            topology,
-            freshSnap,
-            'pc-hr',
-            'srv-fin',
-            new Set([...failedLinkIds, 'l-it-fin'])
-          );
-          triggerPacketAnimation(res);
-        }, 120);
         break;
+      }
+      case 'fail-it-fin': {
+        const linkToFail =
+          topology.links.find((l) => l.id === 'l-it-fin')?.id || backboneLinks[0]?.id;
+        if (linkToFail && !failedLinkIds.has(linkToFail)) {
+          handleToggleLinkFailure(linkToFail);
+        }
+        break;
+      }
     }
   };
 
   const handleCanvasClickEmpty = (x: number, y: number) => {
     if (mode === 'designer' && pendingAddType) {
-      const count = topology.devices.filter((d) => d.type === pendingAddType).length + 1;
-      const prefix =
-        pendingAddType === 'router'
-          ? 'R'
-          : pendingAddType === 'switch'
-            ? 'SW'
-            : pendingAddType === 'server'
-              ? 'SRV'
-              : 'PC';
-      const id = `${pendingAddType}-${Date.now()}`;
-      const defaultDept = topology.departments[0]?.id || 'hr';
-      const newDevice: Device = {
-        id,
-        name: `${prefix}-${count}`,
-        type: pendingAddType,
-        departmentId: defaultDept,
+      const { topology: nextTopo, createdDeviceId } = addDeviceToTopology(
+        topology,
+        pendingAddType,
         x,
-        y,
-        routerId: pendingAddType === 'router' ? `10.0.0.${count}` : undefined,
-        ospfEnabled: pendingAddType === 'router' ? true : undefined,
-        areaId: pendingAddType === 'router' ? '0.0.0.0' : undefined,
-        interfaces:
-          pendingAddType === 'pc' || pendingAddType === 'server'
-            ? [
-                {
-                  id: `${id}-eth0`,
-                  name: 'Eth0',
-                  ip: `10.10.1.${100 + count}`,
-                  subnetMask: '255.255.255.0',
-                  prefixLen: 24,
-                  ospfEnabled: false,
-                  cost: 1,
-                },
-              ]
-            : [],
-      };
-      setTopology((prev) => ({ ...prev, devices: [...prev.devices, newDevice] }));
-      setSelectedDeviceId(id);
+        y
+      );
+      applyNewTopology(nextTopo, true);
+      setSelectedDeviceId(createdDeviceId);
       setSelectedLinkId(null);
       setPendingAddType(null);
       return;
@@ -306,85 +384,17 @@ export default function App() {
   };
 
   const handleConnectDevices = (sourceId: string, targetId: string) => {
-    const src = topology.devices.find((d) => d.id === sourceId);
-    const dst = topology.devices.find((d) => d.id === targetId);
-    if (!src || !dst) return;
-
-    const alreadyLinked = topology.links.some(
-      (l) =>
-        (l.sourceDeviceId === sourceId && l.targetDeviceId === targetId) ||
-        (l.sourceDeviceId === targetId && l.targetDeviceId === sourceId)
+    const { topology: nextTopo, createdLinkId } = connectDevicesInTopology(
+      topology,
+      sourceId,
+      targetId
     );
-    if (alreadyLinked) {
-      setConnectSourceId(null);
-      return;
-    }
-
-    const linkId = `l-${Date.now()}`;
-    const isBackbone = src.type === 'router' && dst.type === 'router';
-    const srcIfId = `${src.id}-if-${src.interfaces.length + 1}`;
-    const dstIfId = `${dst.id}-if-${dst.interfaces.length + 1}`;
-    const cost = isBackbone ? 10 : 1;
-
-    const newLink: NetworkLink = {
-      id: linkId,
-      sourceDeviceId: src.id,
-      sourceInterfaceId: srcIfId,
-      targetDeviceId: dst.id,
-      targetInterfaceId: dstIfId,
-      cost,
-      bandwidthMbps: 1000,
-      enabled: true,
-    };
-
-    const nextDevices = topology.devices.map((d) => {
-      if (d.id === src.id) {
-        return {
-          ...d,
-          interfaces: [
-            ...d.interfaces,
-            {
-              id: srcIfId,
-              name: `Gig0/${d.interfaces.length}`,
-              ip: isBackbone ? `172.16.${topology.links.length + 10}.1` : '',
-              subnetMask: isBackbone ? '255.255.255.252' : '255.255.255.0',
-              prefixLen: isBackbone ? 30 : 24,
-              ospfEnabled: d.type === 'router',
-              cost,
-              linkId,
-            },
-          ],
-        };
-      }
-      if (d.id === dst.id) {
-        return {
-          ...d,
-          interfaces: [
-            ...d.interfaces,
-            {
-              id: dstIfId,
-              name: `Gig0/${d.interfaces.length}`,
-              ip: isBackbone ? `172.16.${topology.links.length + 10}.2` : '',
-              subnetMask: isBackbone ? '255.255.255.252' : '255.255.255.0',
-              prefixLen: isBackbone ? 30 : 24,
-              ospfEnabled: d.type === 'router',
-              cost,
-              linkId,
-            },
-          ],
-        };
-      }
-      return d;
-    });
-
-    setTopology((prev) => ({
-      ...prev,
-      devices: nextDevices,
-      links: [...prev.links, newLink],
-    }));
     setConnectSourceId(null);
-    setSelectedLinkId(linkId);
-    setSelectedDeviceId(null);
+    if (createdLinkId) {
+      applyNewTopology(nextTopo, true);
+      setSelectedLinkId(createdLinkId);
+      setSelectedDeviceId(null);
+    }
   };
 
   const handleSaveLocal = () => {
@@ -396,19 +406,17 @@ export default function App() {
   const handleLoadLocal = () => {
     const saved = localStorage.getItem(STORAGE_KEY);
     if (saved) {
-      setTopology(JSON.parse(saved) as NetworkTopology);
-      setFailedLinkIds(new Set());
-      setExtraEvents([]);
+      applyNewTopology(JSON.parse(saved) as NetworkTopology, true);
       setStatusNotice('Loaded saved topology');
+      setTimeout(() => setStatusNotice(null), 2200);
+    } else {
+      setStatusNotice('No saved topology found');
       setTimeout(() => setStatusNotice(null), 2200);
     }
   };
 
   const handleResetEnterprise = () => {
-    setTopology(createEnterpriseTopology());
-    setFailedLinkIds(new Set());
-    setExtraEvents([]);
-    setLastPacketResult(null);
+    applyNewTopology(createEnterpriseTopology(), true);
     setSelectedDeviceId('r-hr');
     setSelectedLinkId(null);
     setSpfRootRouterId('r-hr');
@@ -420,15 +428,14 @@ export default function App() {
   const selectedLink = topology.links.find((l) => l.id === selectedLinkId) || null;
   const activeChapter = LEARNING_CHAPTERS[activeChapterIndex] || LEARNING_CHAPTERS[0];
 
-  // Show SPF tree edges on canvas when SPF tab is open
   const spfTreeEdges = useMemo(() => {
-    if (inspectorTab !== 'spf') return [];
+    if (inspectorTab !== 'spf' || !activeFrame) return [];
     const routerId =
       (selectedDevice?.type === 'router' ? selectedDevice.id : null) || spfRootRouterId;
-    const steps = snapshot.spfStepsByRouter[routerId] || [];
+    const steps = activeFrame.spfStepsByRouter[routerId] || [];
     const step = steps[Math.min(spfStepIndex, Math.max(0, steps.length - 1))];
     return step?.treeEdges || [];
-  }, [inspectorTab, selectedDevice, spfRootRouterId, snapshot.spfStepsByRouter, spfStepIndex]);
+  }, [inspectorTab, activeFrame, selectedDevice, spfRootRouterId, spfStepIndex]);
 
   const workspaceClass = [
     'workspace',
@@ -439,7 +446,7 @@ export default function App() {
     .filter(Boolean)
     .join(' ');
 
-  const errorCount = snapshot.validationIssues.filter((i) => i.severity === 'error').length;
+  const blockingErrorCount = validationIssues.filter((i) => i.blocking).length;
 
   return (
     <div className="app-shell">
@@ -482,8 +489,8 @@ export default function App() {
         </nav>
 
         <div className="topbar-actions">
-          <span className={`pill ${errorCount > 0 ? 'err' : 'ok'}`}>
-            {errorCount > 0 ? `${errorCount} Config Errors` : 'OSPF Area 0 Ready'}
+          <span className={`pill ${blockingErrorCount > 0 ? 'err' : 'ok'}`}>
+            {blockingErrorCount > 0 ? `${blockingErrorCount} Config Errors` : 'OSPF Area 0 Ready'}
           </span>
           <button className="icon-btn" onClick={handleSaveLocal} title="Save topology locally">
             <Save size={14} />
@@ -491,7 +498,11 @@ export default function App() {
           <button className="icon-btn" onClick={handleLoadLocal} title="Load saved topology">
             <Upload size={14} />
           </button>
-          <button className="icon-btn" onClick={handleResetEnterprise} title="Reset to enterprise template">
+          <button
+            className="icon-btn"
+            onClick={handleResetEnterprise}
+            title="Reset to enterprise template"
+          >
             <RotateCcw size={14} />
           </button>
           <button
@@ -511,12 +522,13 @@ export default function App() {
           collapsed={leftCollapsed}
           onToggleCollapse={() => setLeftCollapsed((c) => !c)}
           topology={topology}
-          validationIssues={snapshot.validationIssues}
+          isEnterpriseTemplate={topology.id === 'enterprise-ospf-area0'}
+          validationIssues={validationIssues}
           activeChapterIndex={activeChapterIndex}
           onSelectChapter={(idx) => {
             setActiveChapterIndex(idx);
             const ch = LEARNING_CHAPTERS[idx];
-            if (ch?.focusDeviceId) {
+            if (ch?.focusDeviceId && topology.devices.some((d) => d.id === ch.focusDeviceId)) {
               setSelectedDeviceId(ch.focusDeviceId);
               setSelectedLinkId(null);
             }
@@ -544,18 +556,18 @@ export default function App() {
             }));
           }}
           onLoadEmptyTopology={() => {
-            setTopology({
-              id: `custom-${Date.now()}`,
-              name: 'Custom OSPF Topology',
-              departments: [{ id: 'core', name: 'Core', subnet: '10.10.1.0/24', color: '#2563eb' }],
-              devices: [],
-              links: [],
-            });
-            setSelectedDeviceId(null);
-            setSelectedLinkId(null);
-            setFailedLinkIds(new Set());
-            setExtraEvents([]);
-            setLastPacketResult(null);
+            applyNewTopology(
+              {
+                id: `custom-${Date.now()}`,
+                name: 'Custom OSPF Topology',
+                departments: [
+                  { id: 'core', name: 'Core', subnet: '10.10.1.0/24', color: '#2563eb' },
+                ],
+                devices: [],
+                links: [],
+              },
+              false
+            );
           }}
           packetSrcId={packetSrcId}
           packetDstId={packetDstId}
@@ -576,14 +588,7 @@ export default function App() {
 
         <section className="panel panel-canvas">
           {statusNotice && (
-            <div
-              style={{
-                position: 'absolute',
-                top: 42,
-                right: 10,
-                zIndex: 10,
-              }}
-            >
+            <div style={{ position: 'absolute', top: 42, right: 10, zIndex: 10 }}>
               <span className="pill ok">{statusNotice}</span>
             </div>
           )}
@@ -596,7 +601,8 @@ export default function App() {
             isConnectMode={isConnectMode}
             failedLinkIds={failedLinkIds}
             activeEvent={activeEvent}
-            activePacket={lastPacketResult}
+            protocolPacketProgress={protocolPacketProgress}
+            activePacket={pendingPacket || lastPacketResult}
             packetProgress={packetProgress}
             spfTreeEdges={spfTreeEdges}
             onSelectDevice={(id) => {
@@ -634,7 +640,7 @@ export default function App() {
           activeTab={inspectorTab}
           onChangeTab={setInspectorTab}
           topology={topology}
-          snapshot={snapshot}
+          activeFrame={activeFrame}
           selectedDevice={selectedDevice}
           selectedLink={selectedLink}
           activeChapter={activeChapter}
@@ -644,42 +650,28 @@ export default function App() {
           failedLinkIds={failedLinkIds}
           lastPacketResult={lastPacketResult}
           onUpdateDevice={(updated) => {
-            setTopology((prev) => ({
-              ...prev,
-              devices: prev.devices.map((d) => (d.id === updated.id ? updated : d)),
-            }));
+            const nextTopo = {
+              ...topology,
+              devices: topology.devices.map((d) => (d.id === updated.id ? updated : d)),
+            };
+            applyNewTopology(nextTopo, true);
+            setSelectedDeviceId(updated.id);
           }}
           onDeleteDevice={(deviceId) => {
-            setTopology((prev) => ({
-              ...prev,
-              devices: prev.devices.filter((d) => d.id !== deviceId),
-              links: prev.links.filter((l) => l.sourceDeviceId !== deviceId && l.targetDeviceId !== deviceId),
-            }));
-            const removed = topology.links.filter((l) => l.sourceDeviceId === deviceId || l.targetDeviceId === deviceId).map((l) => l.id);
-            setTopology((prev) => ({ ...prev, devices: prev.devices.map((d) => ({ ...d, interfaces: d.interfaces.filter((i) => !i.linkId || !removed.includes(i.linkId)) })) }));
-            setFailedLinkIds((prev) => new Set([...prev].filter((id) => !removed.includes(id))));
-            if (selectedDeviceId === deviceId) setSelectedDeviceId(null);
-            if (packetSrcId === deviceId) setPacketSrcId('');
-            if (packetDstId === deviceId) setPacketDstId('');
-            setLastPacketResult(null);
-            setActiveEventIndex(0);
+            const nextTopo = deleteDeviceFromTopology(topology, deviceId);
+            applyNewTopology(nextTopo, true);
           }}
           onUpdateLink={(updated) => {
-            setTopology((prev) => ({
-              ...prev,
-              links: prev.links.map((l) => (l.id === updated.id ? updated : l)),
-            }));
+            const nextTopo = {
+              ...topology,
+              links: topology.links.map((l) => (l.id === updated.id ? updated : l)),
+            };
+            applyNewTopology(nextTopo, true);
+            setSelectedLinkId(updated.id);
           }}
           onDeleteLink={(linkId) => {
-            setTopology((prev) => ({
-              ...prev,
-              links: prev.links.filter((l) => l.id !== linkId),
-              devices: prev.devices.map((d) => ({ ...d, interfaces: d.interfaces.filter((i) => i.linkId !== linkId) })),
-            }));
-            setFailedLinkIds((prev) => new Set([...prev].filter((id) => id !== linkId)));
-            setLastPacketResult(null);
-            setActiveEventIndex(0);
-            if (selectedLinkId === linkId) setSelectedLinkId(null);
+            const nextTopo = deleteLinkFromTopology(topology, linkId);
+            applyNewTopology(nextTopo, true);
           }}
           onToggleLinkFailure={handleToggleLinkFailure}
         />
@@ -687,7 +679,7 @@ export default function App() {
         <BottomTimeline
           collapsed={bottomCollapsed}
           onToggleCollapse={() => setBottomCollapsed((c) => !c)}
-          events={allEvents}
+          events={timelineEvents}
           activeEventIndex={activeEventIndex}
           isPlaying={isPlaying}
           playbackSpeed={playbackSpeed}
@@ -695,20 +687,26 @@ export default function App() {
           onTogglePlay={() => setIsPlaying((p) => !p)}
           onStepForward={() => {
             setIsPlaying(false);
-            setActiveEventIndex((i) => Math.min(allEvents.length - 1, i + 1));
+            setProtocolPacketProgress(0.5);
+            setActiveEventIndex((i) => Math.min(timelineEvents.length - 1, i + 1));
           }}
           onStepBack={() => {
             setIsPlaying(false);
+            setProtocolPacketProgress(0.5);
             setActiveEventIndex((i) => Math.max(0, i - 1));
           }}
           onReset={() => {
             setIsPlaying(false);
-            setActiveEventIndex(0);
+            setPendingPacket(null);
+            setLastPacketResult(null);
             setPacketProgress(0);
+            setProtocolPacketProgress(0.5);
+            setActiveEventIndex(0);
           }}
           onChangeSpeed={setPlaybackSpeed}
           onSelectEventIndex={(idx) => {
             setIsPlaying(false);
+            setProtocolPacketProgress(0.5);
             setActiveEventIndex(idx);
           }}
         />

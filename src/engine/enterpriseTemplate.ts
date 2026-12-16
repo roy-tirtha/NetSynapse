@@ -102,6 +102,7 @@ export function createEnterpriseTopology(): NetworkTopology {
         departmentId: 'hr',
         x: 80,
         y: 80,
+        defaultGateway: '10.10.1.1',
         interfaces: [
           { id: 'pc-hr-eth0', name: 'Eth0', ip: '10.10.1.10', subnetMask: '255.255.255.0', prefixLen: 24, ospfEnabled: false, cost: 1, linkId: 'l-sw-hr-pc' },
         ],
@@ -113,6 +114,7 @@ export function createEnterpriseTopology(): NetworkTopology {
         departmentId: 'hr',
         x: 80,
         y: 185,
+        defaultGateway: '10.10.1.1',
         interfaces: [
           { id: 'srv-hr-eth0', name: 'Eth0', ip: '10.10.1.20', subnetMask: '255.255.255.0', prefixLen: 24, ospfEnabled: false, cost: 1, linkId: 'l-sw-hr-srv' },
         ],
@@ -139,6 +141,7 @@ export function createEnterpriseTopology(): NetworkTopology {
         departmentId: 'it',
         x: 920,
         y: 80,
+        defaultGateway: '10.10.2.1',
         interfaces: [
           { id: 'pc-it-eth0', name: 'Eth0', ip: '10.10.2.10', subnetMask: '255.255.255.0', prefixLen: 24, ospfEnabled: false, cost: 1, linkId: 'l-sw-it-pc' },
         ],
@@ -150,6 +153,7 @@ export function createEnterpriseTopology(): NetworkTopology {
         departmentId: 'it',
         x: 920,
         y: 185,
+        defaultGateway: '10.10.2.1',
         interfaces: [
           { id: 'srv-it-eth0', name: 'Eth0', ip: '10.10.2.20', subnetMask: '255.255.255.0', prefixLen: 24, ospfEnabled: false, cost: 1, linkId: 'l-sw-it-srv' },
         ],
@@ -176,6 +180,7 @@ export function createEnterpriseTopology(): NetworkTopology {
         departmentId: 'finance',
         x: 920,
         y: 420,
+        defaultGateway: '10.10.3.1',
         interfaces: [
           { id: 'pc-fin-eth0', name: 'Eth0', ip: '10.10.3.10', subnetMask: '255.255.255.0', prefixLen: 24, ospfEnabled: false, cost: 1, linkId: 'l-sw-fin-pc' },
         ],
@@ -187,6 +192,7 @@ export function createEnterpriseTopology(): NetworkTopology {
         departmentId: 'finance',
         x: 920,
         y: 525,
+        defaultGateway: '10.10.3.1',
         interfaces: [
           { id: 'srv-fin-eth0', name: 'Eth0', ip: '10.10.3.20', subnetMask: '255.255.255.0', prefixLen: 24, ospfEnabled: false, cost: 1, linkId: 'l-sw-fin-srv' },
         ],
@@ -213,6 +219,7 @@ export function createEnterpriseTopology(): NetworkTopology {
         departmentId: 'sales',
         x: 80,
         y: 420,
+        defaultGateway: '10.10.4.1',
         interfaces: [
           { id: 'pc-sales-eth0', name: 'Eth0', ip: '10.10.4.10', subnetMask: '255.255.255.0', prefixLen: 24, ospfEnabled: false, cost: 1, linkId: 'l-sw-sales-pc' },
         ],
@@ -224,6 +231,7 @@ export function createEnterpriseTopology(): NetworkTopology {
         departmentId: 'sales',
         x: 80,
         y: 525,
+        defaultGateway: '10.10.4.1',
         interfaces: [
           { id: 'srv-sales-eth0', name: 'Eth0', ip: '10.10.4.20', subnetMask: '255.255.255.0', prefixLen: 24, ospfEnabled: false, cost: 1, linkId: 'l-sw-sales-srv' },
         ],

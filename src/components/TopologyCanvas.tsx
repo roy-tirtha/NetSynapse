@@ -20,8 +20,9 @@ interface TopologyCanvasProps {
   isConnectMode: boolean;
   failedLinkIds: Set<string>;
   activeEvent: SimulationEvent | null;
+  protocolPacketProgress: number;
   activePacket: PacketTransmissionResult | null;
-  packetProgress: number; // 0..1 along pathDeviceIds
+  packetProgress: number;
   spfTreeEdges: SpfTreeEdge[];
   onSelectDevice: (deviceId: string) => void;
   onSelectLink: (linkId: string) => void;
@@ -39,6 +40,7 @@ export function TopologyCanvas({
   isConnectMode,
   failedLinkIds,
   activeEvent,
+  protocolPacketProgress,
   activePacket,
   packetProgress,
   spfTreeEdges,
@@ -79,37 +81,50 @@ export function TopologyCanvas({
     if (draggingId) setDraggingId(null);
   };
 
-  // Compute animated dot position for either activePacket or activeEvent
+  // Synchronized animated dot: data packet or OSPF control packet
   let animDot: { x: number; y: number; label: string; color: string } | null = null;
-  if (activePacket && activePacket.pathDeviceIds.length >= 2 && packetProgress > 0 && packetProgress < 1) {
-    const totalSegs = activePacket.pathDeviceIds.length - 1;
-    const scaled = packetProgress * totalSegs;
-    const segIdx = Math.min(totalSegs - 1, Math.floor(scaled));
-    const t = scaled - segIdx;
-    const dA = deviceMap.get(activePacket.pathDeviceIds[segIdx]);
-    const dB = deviceMap.get(activePacket.pathDeviceIds[segIdx + 1]);
-    if (dA && dB) {
-      animDot = {
-        x: dA.x + (dB.x - dA.x) * t,
-        y: dA.y + (dB.y - dA.y) * t,
-        label: activePacket.delivered ? 'ICMP' : 'DROP',
-        color: activePacket.delivered ? 'var(--green)' : 'var(--red)',
-      };
+  if (activePacket && packetProgress > 0 && packetProgress <= 1) {
+    if (activePacket.pathDeviceIds.length >= 2) {
+      const totalSegs = activePacket.pathDeviceIds.length - 1;
+      const scaled = Math.min(0.999, packetProgress) * totalSegs;
+      const segIdx = Math.min(totalSegs - 1, Math.floor(scaled));
+      const t = scaled - segIdx;
+      const dA = deviceMap.get(activePacket.pathDeviceIds[segIdx]);
+      const dB = deviceMap.get(activePacket.pathDeviceIds[segIdx + 1]);
+      if (dA && dB) {
+        const isAtEndAndDropped = !activePacket.delivered && packetProgress >= 0.95;
+        animDot = {
+          x: dA.x + (dB.x - dA.x) * t,
+          y: dA.y + (dB.y - dA.y) * t,
+          label: isAtEndAndDropped ? 'DROP' : 'ICMP',
+          color: isAtEndAndDropped ? 'var(--red)' : activePacket.delivered ? 'var(--green)' : 'var(--amber)',
+        };
+      }
+    } else if (!activePacket.delivered && activePacket.pathDeviceIds.length === 1) {
+      const dDrop = deviceMap.get(activePacket.pathDeviceIds[0]);
+      if (dDrop) {
+        animDot = {
+          x: dDrop.x,
+          y: dDrop.y - 24,
+          label: 'DROP',
+          color: 'var(--red)',
+        };
+      }
     }
   } else if (activeEvent && activeEvent.linkId) {
     const dA = deviceMap.get(activeEvent.sourceDeviceId);
     const dB = deviceMap.get(activeEvent.targetDeviceId);
     if (dA && dB) {
+      const t = protocolPacketProgress > 0 ? protocolPacketProgress : 0.5;
       animDot = {
-        x: (dA.x + dB.x) / 2,
-        y: (dA.y + dB.y) / 2,
+        x: dA.x + (dB.x - dA.x) * t,
+        y: dA.y + (dB.y - dA.y) * t,
         label: activeEvent.packetType || activeEvent.phase,
         color: activeEvent.phase === 'Failure' ? 'var(--red)' : 'var(--amber)',
       };
     }
   }
 
-  // Compute department bounding boxes for subtle blueprint zones
   const deptZones = topology.departments
     .map((dept) => {
       const members = topology.devices.filter((d) => d.departmentId === dept.id && d.type !== 'router');
@@ -161,9 +176,7 @@ export function TopologyCanvas({
                 : 'Designer: Drag nodes or click to edit'
               : 'OSPF Area 0.0.0.0 · Blueprint View'}
           </span>
-          {spfTreeEdges.length > 0 && (
-            <span className="pill ok">SPT Highlight Active</span>
-          )}
+          {spfTreeEdges.length > 0 && <span className="pill ok">SPT Highlight Active</span>}
         </div>
         {failedLinkIds.size > 0 && (
           <span className="pill err">
@@ -186,18 +199,24 @@ export function TopologyCanvas({
       >
         <defs>
           <pattern id="blueprintGrid" width="40" height="40" patternUnits="userSpaceOnUse">
-            <path
-              d="M 40 0 L 0 0 0 40"
-              fill="none"
-              stroke="var(--grid-stroke)"
-              strokeWidth="1"
-            />
+            <path d="M 40 0 L 0 0 0 40" fill="none" stroke="var(--grid-stroke)" strokeWidth="1" />
           </pattern>
         </defs>
 
         <rect width="1000" height="600" fill="url(#blueprintGrid)" />
 
-        {/* Department LAN Zones */}
+        {topology.devices.length === 0 && (
+          <text
+            x={500}
+            y={300}
+            textAnchor="middle"
+            fontSize="13"
+            fill="var(--muted)"
+          >
+            Empty Topology — Select a device in the Topology Palette and click here to place it.
+          </text>
+        )}
+
         {deptZones.map(({ dept, minX, minY, width, height }) => (
           <g key={dept.id}>
             <rect
@@ -225,7 +244,6 @@ export function TopologyCanvas({
           </g>
         ))}
 
-        {/* Network Links */}
         {topology.links.map((link) => {
           const src = deviceMap.get(link.sourceDeviceId);
           const dst = deviceMap.get(link.targetDeviceId);
@@ -267,15 +285,7 @@ export function TopologyCanvas({
               onClick={(e) => handleLinkClick(e, link)}
               style={{ cursor: 'pointer' }}
             >
-              {/* Invisible hit target for easy clicking */}
-              <line
-                x1={src.x}
-                y1={src.y}
-                x2={dst.x}
-                y2={dst.y}
-                stroke="transparent"
-                strokeWidth={14}
-              />
+              <line x1={src.x} y1={src.y} x2={dst.x} y2={dst.y} stroke="transparent" strokeWidth={14} />
               {isSelected && (
                 <line
                   x1={src.x}
@@ -324,7 +334,6 @@ export function TopologyCanvas({
           );
         })}
 
-        {/* Devices */}
         {topology.devices.map((device) => {
           const isSelected = selectedDeviceId === device.id;
           const isConnectSrc = connectSourceId === device.id;
@@ -360,7 +369,6 @@ export function TopologyCanvas({
                 />
               )}
 
-              {/* Subtle backdrop behind icon */}
               <circle
                 cx={0}
                 cy={0}
@@ -386,27 +394,31 @@ export function TopologyCanvas({
                 {device.name}
               </text>
               {primaryIp && (
-                <text
-                  x={0}
-                  y={44}
-                  textAnchor="middle"
-                  fontSize="9"
-                  fill="var(--muted)"
-                >
-                  {device.type === 'router' && device.routerId ? `RID ${device.routerId}` : primaryIp}
+                <text x={0} y={44} textAnchor="middle" fontSize="9" fill="var(--muted)">
+                  {device.type === 'router' && device.routerId
+                    ? `RID ${device.routerId}`
+                    : primaryIp}
                 </text>
               )}
             </g>
           );
         })}
 
-        {/* Animated Packet / OSPF Message */}
         {animDot && (
           <g transform={`translate(${animDot.x}, ${animDot.y})`} style={{ pointerEvents: 'none' }}>
             <circle cx={0} cy={0} r={10} fill={animDot.color} fillOpacity={0.28} />
             <circle cx={0} cy={0} r={5.5} fill={animDot.color} stroke="var(--bg)" strokeWidth={1.5} />
-            <rect x={8} y={-14} width={44} height={16} rx={2} fill="var(--panel)" stroke={animDot.color} strokeWidth={1} />
-            <text x={30} y={-3} textAnchor="middle" fontSize="9" fontWeight="700" fill={animDot.color}>
+            <rect
+              x={8}
+              y={-14}
+              width={46}
+              height={16}
+              rx={2}
+              fill="var(--panel)"
+              stroke={animDot.color}
+              strokeWidth={1}
+            />
+            <text x={31} y={-3} textAnchor="middle" fontSize="9" fontWeight="700" fill={animDot.color}>
               {animDot.label}
             </text>
           </g>
@@ -414,10 +426,22 @@ export function TopologyCanvas({
       </svg>
 
       <div className="canvas-legend">
-        <span><span className="legend-dot" style={{ background: 'var(--line)' }} />OSPF Backbone</span>
-        <span><span className="legend-dot" style={{ background: 'var(--blue)' }} />SPF Tree</span>
-        <span><span className="legend-dot" style={{ background: 'var(--green)' }} />Active Path</span>
-        <span><span className="legend-dot" style={{ background: 'var(--red)' }} />Link Down</span>
+        <span>
+          <span className="legend-dot" style={{ background: 'var(--line)' }} />
+          OSPF Backbone
+        </span>
+        <span>
+          <span className="legend-dot" style={{ background: 'var(--blue)' }} />
+          SPF Tree
+        </span>
+        <span>
+          <span className="legend-dot" style={{ background: 'var(--green)' }} />
+          Active Path
+        </span>
+        <span>
+          <span className="legend-dot" style={{ background: 'var(--red)' }} />
+          Link Down
+        </span>
       </div>
     </div>
   );

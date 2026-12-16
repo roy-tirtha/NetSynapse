@@ -28,6 +28,7 @@ export interface Device {
   routerId?: string;
   ospfEnabled?: boolean;
   areaId?: string;
+  defaultGateway?: string;
   interfaces: InterfaceConfig[];
   notes?: string;
 }
@@ -145,6 +146,7 @@ export type OspfPacketType =
   | 'ICMP/Data';
 
 export type SimulationPhase =
+  | 'Initial'
   | 'Discovery'
   | 'Adjacency'
   | 'DatabaseSync'
@@ -167,6 +169,17 @@ export interface SimulationEvent {
   detail: string;
 }
 
+export interface ProtocolStateFrame {
+  stepIndex: number;
+  timestampMs: number;
+  neighborsByRouter: Record<string, OspfNeighbor[]>;
+  lsdbByRouter: Record<string, LsaEntry[]>;
+  spfStepsByRouter: Record<string, SpfStep[]>;
+  spfComputedRouters: string[];
+  routingTablesByRouter: Record<string, RoutingTableEntry[]>;
+  failedLinkIds: string[];
+}
+
 export interface PacketTraceHop {
   deviceId: string;
   deviceName: string;
@@ -175,6 +188,7 @@ export interface PacketTraceHop {
   action: 'Originate' | 'SwitchForward' | 'RouteLookup' | 'Deliver' | 'Drop';
   nextHopName?: string;
   costAccumulated: number;
+  hopCount: number;
   note: string;
 }
 
@@ -185,14 +199,23 @@ export interface PacketTransmissionResult {
   sourceIp: string;
   targetIp: string;
   totalCost: number;
+  hopCount: number;
   hops: PacketTraceHop[];
   pathDeviceIds: string[];
   pathLinkIds: string[];
   reason: string;
+  failureCategory?:
+    | 'validation'
+    | 'gateway'
+    | 'subnet-mismatch'
+    | 'no-route'
+    | 'link-down'
+    | 'disconnected';
 }
 
 export interface ValidationIssue {
   severity: 'error' | 'warning';
+  blocking: boolean;
   deviceId?: string;
   linkId?: string;
   message: string;
@@ -201,8 +224,10 @@ export interface ValidationIssue {
 export interface SimulationSnapshot {
   neighborsByRouter: Record<string, OspfNeighbor[]>;
   lsdb: LsaEntry[];
+  lsdbByRouter: Record<string, LsaEntry[]>;
   spfStepsByRouter: Record<string, SpfStep[]>;
   routingTablesByRouter: Record<string, RoutingTableEntry[]>;
   events: SimulationEvent[];
+  frames: ProtocolStateFrame[];
   validationIssues: ValidationIssue[];
 }
