@@ -191,8 +191,14 @@ export function SequenceDiagram({
                       y1={y}
                       x2={x2}
                       y2={y + 10}
+                      pathLength={1}
                       stroke={color}
                       strokeWidth={isCurrent ? 2.5 : 1.7}
+                      strokeDasharray={isCurrent ? '1' : undefined}
+                      strokeDashoffset={isCurrent ? 0 : undefined}
+                      style={{
+                        transition: 'stroke-dashoffset 0.55s cubic-bezier(0.16, 1, 0.3, 1)',
+                      }}
                       markerEnd={`url(#seq-arrow-${colorKey})`}
                     />
                     <rect

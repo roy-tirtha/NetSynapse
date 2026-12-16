@@ -42,6 +42,8 @@ interface TopologyCanvasProps {
   activeFailedLinkIds: Set<string>;
   events?: SimulationEvent[];
   activeEventIndex?: number;
+  isPlaying?: boolean;
+  playbackSpeed?: number;
   activeEvent: SimulationEvent | null;
   protocolPacketProgress: number;
   activePacket: PacketTransmissionResult | null;
@@ -67,6 +69,8 @@ export function TopologyCanvas({
   activeFailedLinkIds,
   events = [],
   activeEventIndex = 0,
+  isPlaying = false,
+  playbackSpeed = 1,
   activeEvent,
   protocolPacketProgress,
   activePacket,
@@ -95,6 +99,8 @@ export function TopologyCanvas({
   const [cameraRect, setCameraRect] = useState<CameraRect>(BASE_VIEWBOX);
   const cameraRectRef = useRef<CameraRect>(BASE_VIEWBOX);
   const [entranceOffset, setEntranceOffset] = useState<number>(0);
+  const [linkReveal, setLinkReveal] = useState<number>(1);
+  const hasPlayedEntranceRef = useRef(false);
   const didPanRef = useRef(false);
   const suppressNextSvgClickRef = useRef(false);
 
@@ -105,50 +111,62 @@ export function TopologyCanvas({
     []
   );
 
-  // Reference-style 650ms back-out entrance drop-in on initial mount
+  // Reference-style 650ms back-out entrance drop-in & 520ms link draw-in on initial mount only
   useEffect(() => {
+    if (hasPlayedEntranceRef.current) return;
+    hasPlayedEntranceRef.current = true;
+
     if (prefersReducedMotion || vizMode !== 'isometric') {
       setEntranceOffset(0);
+      setLinkReveal(1);
       return;
     }
     let raf = 0;
     const start = performance.now();
-    const dur = 650;
     const step = (now: number) => {
-      const t = Math.min(1, (now - start) / dur);
-      setEntranceOffset(-46 * (1 - easeBackOut(t)));
-      if (t < 1) {
+      const elapsed = now - start;
+      const devT = Math.min(1, elapsed / 650);
+      const linkT = Math.min(1, Math.max(0, (elapsed - 120) / 520));
+      setEntranceOffset(-46 * (1 - easeBackOut(devT)));
+      setLinkReveal(1 - (1 - linkT) ** 3);
+      if (devT < 1 || linkT < 1) {
         raf = requestAnimationFrame(step);
       } else {
         setEntranceOffset(0);
+        setLinkReveal(1);
       }
     };
     raf = requestAnimationFrame(step);
     return () => cancelAnimationFrame(raf);
   }, [prefersReducedMotion]);
 
-  // Unified SVG viewBox camera interpolation (1100ms cubic in-out)
+  const isSimulationActive =
+    isPlaying || activeEventIndex > 0 || (activePacket !== null && packetProgress > 0);
+
+  // Unified SVG viewBox camera interpolation (1100ms cubic in-out, scaled by playbackSpeed)
   useEffect(() => {
     if (!autoCamera || mode === 'designer' || vizMode !== 'isometric') {
       return;
     }
-    let targetRect: CameraRect = BASE_VIEWBOX;
-    if (activePacket && packetProgress > 0 && packetProgress <= 1) {
-      const routeDevices = activePacket.pathDeviceIds
-        .map((id) => topology.devices.find((d) => d.id === id))
-        .filter((d): d is Device => Boolean(d));
-      if (routeDevices.length > 0) {
-        targetRect = computeFocusViewBox(routeDevices, 52, 0.08);
-      }
-    } else if (activeEvent) {
-      const ids = [activeEvent.sourceDeviceId, activeEvent.targetDeviceId].filter(
-        (id): id is string => Boolean(id)
-      );
-      const focusDevs = ids
-        .map((id) => topology.devices.find((d) => d.id === id))
-        .filter((d): d is Device => Boolean(d));
-      if (focusDevs.length > 0) {
-        targetRect = computeFocusViewBox(focusDevs, 56, 0.08);
+    let targetRect: CameraRect = computeFocusViewBox(topology.devices, 48, 0.08);
+    if (isSimulationActive) {
+      if (activePacket && packetProgress > 0 && packetProgress <= 1) {
+        const routeDevices = activePacket.pathDeviceIds
+          .map((id) => topology.devices.find((d) => d.id === id))
+          .filter((d): d is Device => Boolean(d));
+        if (routeDevices.length > 0) {
+          targetRect = computeFocusViewBox(routeDevices, 52, 0.08);
+        }
+      } else if (activeEvent) {
+        const ids = [activeEvent.sourceDeviceId, activeEvent.targetDeviceId].filter(
+          (id): id is string => Boolean(id)
+        );
+        const focusDevs = ids
+          .map((id) => topology.devices.find((d) => d.id === id))
+          .filter((d): d is Device => Boolean(d));
+        if (focusDevs.length > 0) {
+          targetRect = computeFocusViewBox(focusDevs, 56, 0.08);
+        }
       }
     }
 
@@ -160,7 +178,7 @@ export function TopologyCanvas({
 
     const fromRect = cameraRectRef.current;
     const start = performance.now();
-    const dur = 1100;
+    const dur = 1100 / Math.max(0.25, playbackSpeed);
     let raf = 0;
     const tick = (now: number) => {
       const t = Math.min(1, (now - start) / dur);
@@ -173,7 +191,16 @@ export function TopologyCanvas({
     };
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
-  }, [autoCamera, mode, vizMode, activeEvent?.id, activePacket?.delivered, prefersReducedMotion]);
+  }, [
+    autoCamera,
+    mode,
+    vizMode,
+    isSimulationActive,
+    activeEvent?.id,
+    activePacket?.delivered,
+    playbackSpeed,
+    prefersReducedMotion,
+  ]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -268,7 +295,7 @@ export function TopologyCanvas({
     });
   };
 
-  // Synchronized distance-based packet interpolation + breadcrumbs
+  // Synchronized distance-based packet interpolation + breadcrumbs along offset lanes
   let animDot: {
     x: number;
     y: number;
@@ -277,18 +304,38 @@ export function TopologyCanvas({
     fields: string[];
     breadcrumbs: Point2D[];
     isDropped: boolean;
+    scale: number;
+    arrivalPulseProgress: number | null;
   } | null = null;
   if (activePacket && packetProgress > 0 && packetProgress <= 1) {
-    const routePts = activePacket.pathDeviceIds
-      .map((id) => deviceMap.get(id))
-      .filter((d): d is Device => Boolean(d))
-      .map((d) => ({ x: d.x, y: d.y }));
+    const routePts: Point2D[] = [];
+    for (let i = 0; i < activePacket.pathDeviceIds.length - 1; i++) {
+      const dA = deviceMap.get(activePacket.pathDeviceIds[i]);
+      const dB = deviceMap.get(activePacket.pathDeviceIds[i + 1]);
+      if (dA && dB) {
+        const lane = computeOffsetLane(dA.x, dA.y, dB.x, dB.y, vizMode === 'isometric' ? 5.5 : 0);
+        if (i === 0) routePts.push({ x: lane.x1, y: lane.y1 });
+        routePts.push({ x: lane.x2, y: lane.y2 });
+      }
+    }
     if (routePts.length >= 2) {
       const cumPath = buildCumulativePath(routePts);
       const pos = interpolatePathByProgress(cumPath, Math.min(0.999, packetProgress));
       if (pos) {
         const isAtEndAndDropped = !activePacket.delivered && packetProgress >= 0.95;
-        const breadcrumbs = getBreadcrumbPoints(cumPath, pos.distance, [10, 20, 30]);
+        const breadcrumbs = prefersReducedMotion
+          ? []
+          : getBreadcrumbPoints(cumPath, pos.distance, [10, 20, 30]);
+        const spawnScale =
+          !prefersReducedMotion && packetProgress < 0.12
+            ? easeBackOut(packetProgress / 0.12)
+            : !prefersReducedMotion && packetProgress > 0.92
+              ? Math.max(0.2, 1 - (packetProgress - 0.92) / 0.08)
+              : 1;
+        const arrivalPulseProgress =
+          !prefersReducedMotion && activePacket.delivered && packetProgress >= 0.88
+            ? (packetProgress - 0.88) / 0.12
+            : null;
         animDot = {
           x: pos.x,
           y: pos.y,
@@ -298,9 +345,13 @@ export function TopologyCanvas({
             : activePacket.delivered
               ? 'var(--green)'
               : 'var(--amber)',
-          fields: [activePacket.delivered ? 'Delivered' : 'Dropped'],
+          fields: isAtEndAndDropped
+            ? ['Dropped']
+            : [`Hop ${pos.segIndex + 1}/${cumPath.segments.length}`],
           breadcrumbs,
           isDropped: isAtEndAndDropped,
+          scale: spawnScale,
+          arrivalPulseProgress,
         };
       }
     } else if (!activePacket.delivered && activePacket.pathDeviceIds.length === 1) {
@@ -314,6 +365,8 @@ export function TopologyCanvas({
           fields: ['No route'],
           breadcrumbs: [],
           isDropped: true,
+          scale: 1,
+          arrivalPulseProgress: null,
         };
       }
     }
@@ -322,7 +375,7 @@ export function TopologyCanvas({
     const dB = deviceMap.get(activeEvent.targetDeviceId);
     if (dA && dB) {
       const t = protocolPacketProgress > 0 ? protocolPacketProgress : 0.5;
-      const lane = computeOffsetLane(dA.x, dA.y, dB.x, dB.y, 5.5);
+      const lane = computeOffsetLane(dA.x, dA.y, dB.x, dB.y, vizMode === 'isometric' ? 5.5 : 0);
       const cumPath = buildCumulativePath([
         { x: lane.x1, y: lane.y1 },
         { x: lane.x2, y: lane.y2 },
@@ -335,19 +388,32 @@ export function TopologyCanvas({
           label: activeEvent.packetType || activeEvent.phase,
           color: activeEvent.phase === 'Failure' ? 'var(--red)' : 'var(--amber)',
           fields: dA.routerId ? [`RID ${dA.routerId}`] : [],
-          breadcrumbs: getBreadcrumbPoints(cumPath, pos.distance, [10, 20, 30]),
+          breadcrumbs: prefersReducedMotion
+            ? []
+            : getBreadcrumbPoints(cumPath, pos.distance, [10, 20, 30]),
           isDropped: activeEvent.phase === 'Failure',
+          scale: 1,
+          arrivalPulseProgress: null,
         };
       }
     }
   }
 
-  const effectiveViewBox =
-    autoCamera && mode !== 'designer' && vizMode === 'isometric' && animDot
-      ? applyPacketFollowDeadZone(cameraRect, animDot.x, animDot.y, 0.16)
-      : vizMode === 'isometric' && autoCamera && mode !== 'designer'
-        ? cameraRect
-        : BASE_VIEWBOX;
+  const shouldFollowPacket =
+    autoCamera &&
+    mode !== 'designer' &&
+    vizMode === 'isometric' &&
+    isSimulationActive &&
+    activePacket &&
+    activePacket.pathDeviceIds.length >= 3 &&
+    animDot &&
+    !prefersReducedMotion;
+
+  const effectiveViewBox = shouldFollowPacket
+    ? applyPacketFollowDeadZone(cameraRect, animDot!.x, animDot!.y, 0.16)
+    : vizMode === 'isometric' && autoCamera && mode !== 'designer'
+      ? cameraRect
+      : BASE_VIEWBOX;
 
   const deptZones = topology.departments
     .map((dept) => {
@@ -692,10 +758,30 @@ export function TopologyCanvas({
                     y1={src.y}
                     x2={dst.x}
                     y2={dst.y}
+                    pathLength={1}
                     stroke={stroke}
                     strokeWidth={strokeWidth}
-                    strokeDasharray={dashArray}
+                    strokeDasharray={linkReveal < 1 ? '1' : dashArray}
+                    strokeDashoffset={linkReveal < 1 ? 1 - linkReveal : undefined}
                   />
+                  {vizMode === 'isometric' && (isPacketPath || isActiveEventLink) && !isDown && (() => {
+                    const lane = computeOffsetLane(src.x, src.y, dst.x, dst.y, 5.5);
+                    const colorKey = isPacketPath ? 'green' : 'amber';
+                    return (
+                      <line
+                        x1={lane.x1}
+                        y1={lane.y1}
+                        x2={lane.x2}
+                        y2={lane.y2}
+                        stroke={`var(--${colorKey})`}
+                        strokeWidth={2.2}
+                        strokeDasharray="6 5"
+                        className={`lane-active-flow${!isPlaying ? ' is-paused' : ''}`}
+                        style={{ animationDuration: `${0.55 / Math.max(0.25, playbackSpeed)}s` }}
+                        markerEnd={`url(#lane-head-${colorKey})`}
+                      />
+                    );
+                  })()}
                   {showBadge && (
                     <g transform={`translate(${midX}, ${midY})`}>
                       <rect
@@ -817,6 +903,8 @@ export function TopologyCanvas({
               fields={animDot.fields}
               breadcrumbs={animDot.breadcrumbs}
               isDropped={animDot.isDropped}
+              scale={animDot.scale}
+              arrivalPulseProgress={animDot.arrivalPulseProgress}
             />
           )}
         </g>

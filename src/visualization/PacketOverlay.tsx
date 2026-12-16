@@ -11,6 +11,7 @@ export interface PacketOverlayProps {
   isDropped?: boolean;
   scale?: number;
   opacity?: number;
+  arrivalPulseProgress?: number | null;
 }
 
 const BREADCRUMB_RADII = [3.6, 2.6, 1.6];
@@ -26,6 +27,7 @@ export const PacketOverlay = React.memo(function PacketOverlay({
   isDropped = false,
   scale = 1,
   opacity = 1,
+  arrivalPulseProgress = null,
 }: PacketOverlayProps) {
   const lineH = 15;
   const bodyH = fields.length > 0 ? fields.length * lineH + 9 : 0;
@@ -48,6 +50,19 @@ export const PacketOverlay = React.memo(function PacketOverlay({
           opacity={BREADCRUMB_OPACITIES[idx] ?? 0.2}
         />
       ))}
+
+      {/* Arrival pulse ring */}
+      {arrivalPulseProgress !== null && arrivalPulseProgress > 0 && arrivalPulseProgress < 1 && (
+        <circle
+          cx={x}
+          cy={y}
+          r={14 + arrivalPulseProgress * 38}
+          fill="none"
+          stroke={color}
+          strokeWidth={2}
+          opacity={0.6 * (1 - arrivalPulseProgress)}
+        />
+      )}
 
       {/* Packet core + halo + stacked tag */}
       <g transform={`translate(${x.toFixed(1)}, ${y.toFixed(1)}) scale(${scale.toFixed(3)})`}>

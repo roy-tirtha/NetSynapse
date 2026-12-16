@@ -811,7 +811,14 @@ export default function App() {
             activePacket={pendingPacket?.result || lastPacketResult}
             packetProgress={packetProgress}
             spfTreeEdges={spfTreeEdges}
-            onSelectEvent={(idx) => setActiveEventIndex(idx)}
+            isPlaying={isPlaying}
+            playbackSpeed={playbackSpeed}
+            onSelectEvent={(idx) => {
+              setIsPlaying(false);
+              cancelInFlightPacket();
+              setProtocolPacketProgress(0.5);
+              setActiveEventIndex(idx);
+            }}
             onSelectDevice={(id) => {
               if (mode === 'designer' && isConnectMode && !connectSourceId) {
                 setConnectSourceId(id);
