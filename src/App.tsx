@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
   Cpu,
@@ -82,6 +82,7 @@ export default function App() {
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
   const [playbackSpeed, setPlaybackSpeed] = useState<number>(1);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
+  const packetFrame = useRef<number | null>(null);
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
@@ -122,21 +123,27 @@ export default function App() {
 
   // Animate packet dot when a packet is transmitted
   const triggerPacketAnimation = (result: PacketTransmissionResult) => {
+    if (packetFrame.current !== null) cancelAnimationFrame(packetFrame.current);
     setLastPacketResult(result);
-    setPacketProgress(0.01);
+    setPacketProgress(result.pathLinkIds.length ? 0.01 : 0);
     const start = performance.now();
     const duration = 1800 / playbackSpeed;
     const frame = (now: number) => {
       const p = Math.min(1, (now - start) / duration);
       setPacketProgress(p);
       if (p < 1) {
-        requestAnimationFrame(frame);
+        packetFrame.current = requestAnimationFrame(frame);
       } else {
+        packetFrame.current = null;
         setPacketProgress(0);
       }
     };
-    requestAnimationFrame(frame);
+    if (result.pathLinkIds.length) packetFrame.current = requestAnimationFrame(frame);
   };
+
+  useEffect(() => () => {
+    if (packetFrame.current !== null) cancelAnimationFrame(packetFrame.current);
+  }, []);
 
   const handleTransmitPacket = (srcOverride?: string, dstOverride?: string) => {
     const src = srcOverride || packetSrcId;
@@ -635,11 +642,16 @@ export default function App() {
             setTopology((prev) => ({
               ...prev,
               devices: prev.devices.filter((d) => d.id !== deviceId),
-              links: prev.links.filter(
-                (l) => l.sourceDeviceId !== deviceId && l.targetDeviceId !== deviceId
-              ),
+              links: prev.links.filter((l) => l.sourceDeviceId !== deviceId && l.targetDeviceId !== deviceId),
             }));
+            const removed = topology.links.filter((l) => l.sourceDeviceId === deviceId || l.targetDeviceId === deviceId).map((l) => l.id);
+            setTopology((prev) => ({ ...prev, devices: prev.devices.map((d) => ({ ...d, interfaces: d.interfaces.filter((i) => !i.linkId || !removed.includes(i.linkId)) })) }));
+            setFailedLinkIds((prev) => new Set([...prev].filter((id) => !removed.includes(id))));
             if (selectedDeviceId === deviceId) setSelectedDeviceId(null);
+            if (packetSrcId === deviceId) setPacketSrcId('');
+            if (packetDstId === deviceId) setPacketDstId('');
+            setLastPacketResult(null);
+            setActiveEventIndex(0);
           }}
           onUpdateLink={(updated) => {
             setTopology((prev) => ({
@@ -651,7 +663,11 @@ export default function App() {
             setTopology((prev) => ({
               ...prev,
               links: prev.links.filter((l) => l.id !== linkId),
+              devices: prev.devices.map((d) => ({ ...d, interfaces: d.interfaces.filter((i) => i.linkId !== linkId) })),
             }));
+            setFailedLinkIds((prev) => new Set([...prev].filter((id) => id !== linkId)));
+            setLastPacketResult(null);
+            setActiveEventIndex(0);
             if (selectedLinkId === linkId) setSelectedLinkId(null);
           }}
           onToggleLinkFailure={handleToggleLinkFailure}

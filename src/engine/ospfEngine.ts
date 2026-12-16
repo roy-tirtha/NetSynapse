@@ -31,10 +31,16 @@ export function validateTopology(topology: NetworkTopology): ValidationIssue[] {
   const issues: ValidationIssue[] = [];
   const routerIds = new Map<string, Device>();
   const ipMap = new Map<string, Device>();
+  const deviceIds = new Set(topology.devices.map((d) => d.id));
+  const linkIds = new Set(topology.links.map((l) => l.id));
+  const validIpv4 = (value: string) => {
+    const p = value.split('.');
+    return p.length === 4 && p.every((part) => /^\d{1,3}$/.test(part) && Number(part) <= 255);
+  };
 
   for (const device of topology.devices) {
     if (device.type === 'router' && device.ospfEnabled !== false) {
-      if (!device.routerId || !device.routerId.trim()) {
+      if (!device.routerId || !validIpv4(device.routerId)) {
         issues.push({
           severity: 'error',
           deviceId: device.id,
@@ -52,6 +58,18 @@ export function validateTopology(topology: NetworkTopology): ValidationIssue[] {
     }
 
     for (const iface of device.interfaces) {
+      if (!Number.isInteger(iface.prefixLen) || iface.prefixLen < 0 || iface.prefixLen > 32) {
+        issues.push({ severity: 'error', deviceId: device.id, message: `${device.name} interface ${iface.name} has an invalid IPv4 prefix.` });
+      }
+      if (iface.ip && iface.ip.trim() && !validIpv4(iface.ip)) {
+        issues.push({ severity: 'error', deviceId: device.id, message: `${device.name} interface ${iface.name} has an invalid IPv4 address.` });
+      }
+      if (iface.linkId && !linkIds.has(iface.linkId)) {
+        issues.push({ severity: 'error', deviceId: device.id, message: `${device.name} interface ${iface.name} refers to a missing link.` });
+      }
+      if (iface.cost < 1 || !Number.isFinite(iface.cost)) {
+        issues.push({ severity: 'error', deviceId: device.id, message: `${device.name} interface ${iface.name} has invalid cost.` });
+      }
       if (iface.ip && iface.ip.trim()) {
         if (ipMap.has(iface.ip)) {
           issues.push({
@@ -67,6 +85,9 @@ export function validateTopology(topology: NetworkTopology): ValidationIssue[] {
   }
 
   for (const link of topology.links) {
+    if (!deviceIds.has(link.sourceDeviceId) || !deviceIds.has(link.targetDeviceId)) {
+      issues.push({ severity: 'error', linkId: link.id, message: `Link ${link.id} refers to a missing device.` });
+    }
     if (link.cost <= 0) {
       issues.push({
         severity: 'error',
@@ -108,8 +129,12 @@ function findConnectedLanSubnetsForRouter(
   const seenSubnets = new Set<string>();
 
   for (const iface of router.interfaces) {
-    if (!iface.ip || iface.prefixLen >= 30) continue; // skip P2P /30 backbone links
+    if (!iface.ip || iface.prefixLen >= 30 || !iface.linkId) continue; // only advertise attached LANs
     const link = activeLinks.find((l) => l.id === iface.linkId);
+    if (!link) continue;
+    const peerId = link.sourceDeviceId === router.id ? link.targetDeviceId : link.sourceDeviceId;
+    const peer = deviceMap.get(peerId);
+    if (!peer || peer.type === 'router') continue;
     const subnet = ipToSubnetCidr(iface.ip, iface.prefixLen);
     if (seenSubnets.has(subnet)) continue;
     seenSubnets.add(subnet);
@@ -117,14 +142,8 @@ function findConnectedLanSubnetsForRouter(
     const dept = deptMap.get(router.departmentId);
     const pathDeviceIds = [router.id];
     const pathLinkIds: string[] = [];
-    if (link) {
-      const peerId = link.sourceDeviceId === router.id ? link.targetDeviceId : link.sourceDeviceId;
-      const peer = deviceMap.get(peerId);
-      if (peer && peer.type !== 'router') {
-        pathDeviceIds.push(peer.id);
-        pathLinkIds.push(link.id);
-      }
-    }
+    pathDeviceIds.push(peer.id);
+    pathLinkIds.push(link.id);
 
     results.push({
       subnet,
@@ -389,16 +408,40 @@ export function computeSimulationSnapshot(
       detail: `${rA.name} sends Database Description (DBD) headers to ${rB.name} during ExStart/Exchange.`,
     });
     events.push({
+      id: `ev-lsr-${link.id}`,
+      step: stepCounter++,
+      timestampMs: (timeMs += 100),
+      phase: 'DatabaseSync',
+      packetType: 'LSR',
+      sourceDeviceId: rB.id,
+      targetDeviceId: rA.id,
+      linkId: link.id,
+      title: `LSR Request: ${rB.name} → ${rA.name}`,
+      detail: `${rB.name} requests the missing Router-LSA headers from ${rA.name} after comparing DBD summaries.`,
+    });
+    events.push({
       id: `ev-lsu-${link.id}`,
       step: stepCounter++,
       timestampMs: (timeMs += 100),
       phase: 'DatabaseSync',
       packetType: 'LSU',
+      sourceDeviceId: rA.id,
+      targetDeviceId: rB.id,
+      linkId: link.id,
+      title: `LSU Update: ${rA.name} → ${rB.name}`,
+      detail: `${rA.name} floods the requested Link-State Advertisement so ${rB.name} can install it in the Area 0 LSDB.`,
+    });
+    events.push({
+      id: `ev-lsack-${link.id}`,
+      step: stepCounter++,
+      timestampMs: (timeMs += 100),
+      phase: 'DatabaseSync',
+      packetType: 'LSAck',
       sourceDeviceId: rB.id,
       targetDeviceId: rA.id,
       linkId: link.id,
-      title: `LSU & LSAck: ${rB.name} ↔ ${rA.name}`,
-      detail: `Link State Request (LSR), Link State Update (LSU), and LSAck synchronize the Area 0 LSDB to Full adjacency.`,
+      title: `LSAck: ${rB.name} → ${rA.name}`,
+      detail: `${rB.name} acknowledges receipt of the LSA; database synchronization completes and the adjacency reaches Full.`,
     });
   }
 
