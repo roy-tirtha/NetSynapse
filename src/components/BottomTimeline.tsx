@@ -39,16 +39,26 @@ export function BottomTimeline({
   const filteredEvents = events
     .map((ev, idx) => ({ ev, idx }))
     .filter(({ ev }) => {
-      if (filter === 'ospf') return ev.phase !== 'Data';
-      if (filter === 'data') return ev.phase === 'Data' || ev.phase === 'Failure' || ev.phase === 'Recovery';
+      if (filter === 'ospf') {
+        return (
+          ev.phase === 'Discovery' ||
+          ev.phase === 'Adjacency' ||
+          ev.phase === 'DatabaseSync' ||
+          ev.phase === 'SPF' ||
+          ev.phase === 'Routing'
+        );
+      }
+      if (filter === 'data') {
+        return ev.phase === 'Data' || ev.phase === 'Failure' || ev.phase === 'Recovery';
+      }
       return true;
     });
 
   return (
     <section className="panel panel-bottom">
       <div className="panel-header">
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-          <span className="panel-title">Simulation Timeline & Packet Flow</span>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+          <span className="panel-title">Timeline & Flow</span>
           <div style={{ display: 'flex', gap: 4 }}>
             {(['all', 'ospf', 'data'] as const).map((f) => (
               <button

@@ -268,7 +268,7 @@ export function RightInspector({
                   </button>
                 )}
               </div>
-            ) : (
+            ) : mode === 'learning' ? (
               <div>
                 <div className="section-label">Chapter {activeChapter.number} Overview</div>
                 <div style={{ fontWeight: 700, color: 'var(--ink-strong)', marginBottom: 4 }}>
@@ -283,6 +283,12 @@ export function RightInspector({
                     </li>
                   ))}
                 </ul>
+              </div>
+            ) : (
+              <div style={{ padding: 10, border: '1px solid var(--line-soft)', background: 'var(--surface)', fontSize: 11.5, color: 'var(--muted)' }}>
+                {mode === 'designer'
+                  ? 'Select a device or link on the canvas to edit its properties, or use the Topology Palette on the left to add and connect devices.'
+                  : 'Select a device or link on the canvas to inspect its state, or transmit a packet from the Simulation Lab.'}
               </div>
             )}
 
@@ -482,8 +488,11 @@ export function RightInspector({
                       <td>{r.outInterface}</td>
                       <td><strong>{r.cost}</strong></td>
                       <td>
-                        <span className={`pill ${r.protocol === 'OSPF' ? 'ok' : ''}`}>
-                          {r.protocol}
+                        <span
+                          className={`pill ${r.protocol === 'OSPF' ? 'ok' : ''}`}
+                          style={{ padding: '2px 5px', fontSize: 9.5 }}
+                        >
+                          {r.protocol === 'Connected' ? 'CONN' : r.protocol}
                         </span>
                       </td>
                     </tr>

@@ -482,7 +482,6 @@ export default function App() {
         </nav>
 
         <div className="topbar-actions">
-          {statusNotice && <span className="pill ok">{statusNotice}</span>}
           <span className={`pill ${errorCount > 0 ? 'err' : 'ok'}`}>
             {errorCount > 0 ? `${errorCount} Config Errors` : 'OSPF Area 0 Ready'}
           </span>
@@ -576,6 +575,18 @@ export default function App() {
         />
 
         <section className="panel panel-canvas">
+          {statusNotice && (
+            <div
+              style={{
+                position: 'absolute',
+                top: 42,
+                right: 10,
+                zIndex: 10,
+              }}
+            >
+              <span className="pill ok">{statusNotice}</span>
+            </div>
+          )}
           <TopologyCanvas
             topology={topology}
             mode={mode}
