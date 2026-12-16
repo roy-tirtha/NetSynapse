@@ -1,16 +1,17 @@
 # NetSynapse — Project Status
 
-- **Status**: COMPLETE (P0 & P1 delivered before deadline)
+- **Status**: COMPLETE (State-Driven OSPF Architecture & Acceptance QA Verified)
 - **Completed**:
   - Reference research & design tokens (`docs/research/REFERENCE_ANALYSIS.md`)
-  - Typed topology & OSPF data models (`src/engine/types.ts`)
-  - Predefined 4-department Enterprise OSPF Area 0 topology (`src/engine/enterpriseTemplate.ts`)
-  - Deterministic OSPF simulation engine (`src/engine/ospfEngine.ts`)
-  - Unit tests (`src/engine/__tests__/ospfEngine.test.ts`): **6/6 passing**
-  - Dual-theme Blueprint UI (`Dark Blueprint` + `Light Paper`) with collapsible sidebars & timeline (`src/index.css`, `src/App.tsx`, `src/components/*`)
-  - Mode A: 9-chapter Guided Learning (`src/data/learningChapters.ts`)
-  - Mode B: Network Designer (add/drag/connect/edit/delete devices & links, departments, validation, LocalStorage save/load, reset)
-  - Mode C: Live Simulation (playback, animated packet transmission, Dijkstra SPF step-by-step, LSDB, Neighbors, Routing Tables, link failure & recovery)
-  - Browser Visual & Interaction QA across all 3 modes & both themes + polish fixes
+  - Modular state-driven OSPF engine:
+    - `src/engine/ipUtils.ts` — IPv4 parsing, subnet CIDR math, longest-prefix match
+    - `src/engine/validation.ts` — Strict validation for IPs, prefixes, subnet masks, Router IDs, default gateways, and P2P/LAN subnet compatibility
+    - `src/engine/ospfStateMachine.ts` — Progressive `Down → Init → 2-Way → ExStart → Exchange → Loading → Full` transitions, per-router LSDBs, Dijkstra SPF, and historical `ProtocolStateFrame` snapshots
+    - `src/engine/forwarding.ts` — Same-LAN L2 forwarding, gateway checks, and LPM L3 routing
+    - `src/engine/topologyOps.ts` — Safe topology mutations and stale-selection repair
+  - Unit tests (`src/engine/__tests__/ospfEngine.test.ts`): **7/7 passing** (`vitest run`)
+  - Synchronized `requestAnimationFrame` clock in `src/App.tsx` driving both protocol packet movement and data packet animation
+  - Dual-theme Blueprint UI (`Dark Blueprint` + `Light Paper`) with collapsible sidebars & timeline
+  - Browser end-to-end acceptance QA passed across Scenarios A–N on `1440×900` and `1280×800` with 0 console errors
   - Production build (`tsc -b && vite build`) & `README.md`
 - **Next Action**: None — ready for academic demonstration.

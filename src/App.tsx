@@ -37,7 +37,7 @@ import {
   SimulationEvent,
 } from './engine/types';
 
-const STORAGE_KEY = 'netsynapse:topology:v1';
+const STORAGE_KEY = 'netsynapse:topology:v2';
 const THEME_KEY = 'netsynapse:theme:v1';
 const DEPT_COLORS = ['#2563eb', '#0d9488', '#d97706', '#7c3aed', '#db2777', '#059669'];
 
